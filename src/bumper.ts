@@ -22,6 +22,7 @@ export interface ChannelBumpResult {
 
 interface ChannelState {
   timer: ReturnType<typeof setTimeout> | null;
+  nextBumpAt: number | null;
   consecutiveFailures: number;
   running: boolean;
 }
@@ -68,7 +69,12 @@ export class BumpRunner {
     private readonly rng: () => number = Math.random,
   ) {
     for (const channelId of config.channelIds) {
-      this.channels.set(channelId, { timer: null, consecutiveFailures: 0, running: false });
+      this.channels.set(channelId, {
+        timer: null,
+        nextBumpAt: null,
+        consecutiveFailures: 0,
+        running: false,
+      });
     }
   }
 
@@ -93,7 +99,11 @@ export class BumpRunner {
     if (!this.paused || this.stopped) return;
     this.paused = false;
     this.logger.info("Resuming per-channel bump timers after Gateway reconnect");
-    for (const channelId of this.config.channelIds) this.scheduleChannel(channelId, 2_000);
+    const now = Date.now();
+    for (const [channelId, state] of this.channels) {
+      const remainingMs = state.nextBumpAt ? Math.max(2_000, state.nextBumpAt - now) : 2_000;
+      this.scheduleChannel(channelId, remainingMs);
+    }
   }
 
   stop(): void {
@@ -117,6 +127,7 @@ export class BumpRunner {
     const state = this.channels.get(channelId);
     if (!state) return;
     if (state.timer) clearTimeout(state.timer);
+    state.nextBumpAt = Date.now() + delayMs;
     state.timer = setTimeout(() => void this.tickChannel(channelId), delayMs);
   }
 
@@ -155,18 +166,13 @@ export class BumpRunner {
       }
 
       const nextDelayMs = calculateCooldownMs(this.config, this.rng);
-      this.logger.info("Bump command sent successfully", {
-        channelId,
-        channelName,
-        ...(reply ? { reply } : {}),
-      });
+      this.logger.info("Bump command sent successfully", { channelId, channelName });
       await sendWebhookNotification(
         this.config.webhookUrl,
         {
           title: "Disboard Bump Sent",
           description: `Triggered \`/bump\` in <#${channelId}>.`,
           color: WEBHOOK_COLORS.SUCCESS,
-          fields: reply ? [{ name: "Disboard Reply", value: reply.slice(0, 1024) }] : [],
         },
         this.logger,
       );
