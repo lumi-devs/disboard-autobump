@@ -3,17 +3,18 @@ import { z } from "zod";
 import type { LogLevel } from "./logger";
 
 export const DEFAULT_DISBOARD_BOT_ID = "302050872383242240";
+
 const SNOWFLAKE_REGEX = /^\d{17,20}$/;
+const PRESENCE_STATUSES = ["online", "idle", "dnd", "invisible", "offline"] as const;
+
+export type DiscordPresenceStatus = "online" | "idle" | "dnd" | "invisible";
 
 const snowflakeSchema = z
   .string()
   .trim()
   .regex(SNOWFLAKE_REGEX, "Must be a valid Discord snowflake ID (17-20 digits)");
 
-const PRESENCE_STATUSES = ["online", "idle", "dnd", "invisible", "offline"] as const;
-export type DiscordPresenceStatus = "online" | "idle" | "dnd" | "invisible";
-
-const rawFileSchema = z
+const fileSchema = z
   .object({
     token: z.string().optional(),
     channel_ids: z
@@ -36,7 +37,7 @@ export const appConfigSchema = z
       .string()
       .trim()
       .min(1, "Discord token is required")
-      .refine((val) => val !== "PUT YOUR TOKEN HERE", {
+      .refine((v) => v !== "PUT YOUR TOKEN HERE", {
         message: "Replace the placeholder token with your actual Discord token",
       }),
     channelIds: z.array(snowflakeSchema).min(1, "At least one target channel ID is required"),
@@ -49,7 +50,7 @@ export const appConfigSchema = z
     status: z
       .enum(PRESENCE_STATUSES)
       .default("invisible")
-      .transform((val): DiscordPresenceStatus => (val === "offline" ? "invisible" : val)),
+      .transform((v): DiscordPresenceStatus => (v === "offline" ? "invisible" : v)),
     customStatus: z.string().trim().min(1).max(128).optional(),
   })
   .superRefine((data, ctx) => {
@@ -68,63 +69,45 @@ export const appConfigSchema = z
 
 export type AppConfig = z.infer<typeof appConfigSchema>;
 
-function parseOptionalNumber(raw: string | undefined, name: string): number | undefined {
-  if (raw === undefined || raw.trim() === "") return undefined;
-  const parsed = Number(raw);
-  if (!Number.isFinite(parsed) || parsed <= 0) {
-    throw new Error(`Environment variable ${name} must be a positive number, got "${raw}"`);
+function envNumber(value: string | undefined, name: string): number | undefined {
+  const trimmed = value?.trim();
+  if (!trimmed) return undefined;
+  const num = Number(trimmed);
+  if (!Number.isFinite(num) || num <= 0) {
+    throw new Error(`Environment variable ${name} must be a positive number, got "${value}"`);
   }
-  return parsed;
+  return num;
 }
 
-function parseChannelIds(
-  env: Record<string, string | undefined>,
-  fileConfig: z.infer<typeof rawFileSchema>,
+function resolveChannelIds(
+  envValue: string | undefined,
+  fileValue: z.infer<typeof fileSchema>["channel_ids"],
 ): string[] {
-  if (env.CHANNEL_IDS && env.CHANNEL_IDS.trim() !== "") {
-    return env.CHANNEL_IDS.split(",")
-      .map((id) => id.trim())
+  if (envValue?.trim()) {
+    return envValue
+      .split(",")
+      .map((s) => s.trim())
       .filter(Boolean);
   }
-  const raw = fileConfig.channel_ids;
-  if (Array.isArray(raw)) {
-    return raw.map((id) => String(id).trim()).filter(Boolean);
+  if (Array.isArray(fileValue)) {
+    return fileValue.map((v) => String(v).trim()).filter(Boolean);
   }
-  if (raw !== undefined) {
-    return String(raw)
+  if (fileValue !== undefined) {
+    return String(fileValue)
       .split(",")
-      .map((id) => id.trim())
+      .map((s) => s.trim())
       .filter(Boolean);
   }
   return [];
 }
 
-export interface LoadConfigOptions {
-  configPath?: string;
-  env?: Record<string, string | undefined>;
-}
-
-export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
-  const env = options.env ?? process.env;
-  const configPath = options.configPath ?? env.CONFIG_PATH ?? "config/config.json";
-
-  let fileConfig: z.infer<typeof rawFileSchema> = {};
-  if (existsSync(configPath)) {
-    const raw = readFileSync(configPath, "utf-8");
-    const parsedJson: unknown = JSON.parse(raw);
-    fileConfig = rawFileSchema.parse(parsedJson);
-  }
-
-  const token = env.DISCORD_TOKEN?.trim() || fileConfig.token?.trim() || "";
-  const channelIds = parseChannelIds(env, fileConfig);
-
-  const envCooldown = parseOptionalNumber(env.COOLDOWN, "COOLDOWN");
-  const envCooldownMin = parseOptionalNumber(env.COOLDOWN_MIN, "COOLDOWN_MIN");
-  const envCooldownMax = parseOptionalNumber(env.COOLDOWN_MAX, "COOLDOWN_MAX");
-
-  const cooldownHours = envCooldown ?? fileConfig.cooldown;
-  let cooldownMinHours = envCooldownMin ?? fileConfig.cooldown_min;
-  let cooldownMaxHours = envCooldownMax ?? fileConfig.cooldown_max;
+function resolveCooldowns(
+  env: Record<string, string | undefined>,
+  file: z.infer<typeof fileSchema>,
+) {
+  const cooldownHours = envNumber(env.COOLDOWN, "COOLDOWN") ?? file.cooldown;
+  let cooldownMinHours = envNumber(env.COOLDOWN_MIN, "COOLDOWN_MIN") ?? file.cooldown_min;
+  let cooldownMaxHours = envNumber(env.COOLDOWN_MAX, "COOLDOWN_MAX") ?? file.cooldown_max;
 
   if (
     cooldownHours === undefined &&
@@ -139,28 +122,37 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
     cooldownMinHours = cooldownMaxHours;
   }
 
-  const rawWebhook = env.WEBHOOK_URL?.trim() || fileConfig.webhook_url?.trim() || "";
-  const webhookUrl = rawWebhook === "" ? undefined : rawWebhook;
+  return { cooldownHours, cooldownMinHours, cooldownMaxHours };
+}
 
-  const logLevel = (env.LOG_LEVEL?.trim() || fileConfig.log_level || "info") as LogLevel;
-  const disboardBotId =
-    env.DISBOARD_BOT_ID?.trim() || fileConfig.disboard_bot_id?.trim() || DEFAULT_DISBOARD_BOT_ID;
-  const status = (env.STATUS?.trim().toLowerCase() || fileConfig.status || "invisible") as
-    | DiscordPresenceStatus
-    | "offline";
-  const rawCustomStatus = env.CUSTOM_STATUS?.trim() || fileConfig.custom_status?.trim() || "";
-  const customStatus = rawCustomStatus === "" ? undefined : rawCustomStatus;
+export interface LoadConfigOptions {
+  configPath?: string;
+  env?: Record<string, string | undefined>;
+}
+
+export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
+  const env = options.env ?? process.env;
+  const configPath = options.configPath ?? env.CONFIG_PATH ?? "config/config.json";
+
+  const file = existsSync(configPath)
+    ? fileSchema.parse(JSON.parse(readFileSync(configPath, "utf-8")))
+    : {};
+
+  const { cooldownHours, cooldownMinHours, cooldownMaxHours } = resolveCooldowns(env, file);
+  const webhookUrl = env.WEBHOOK_URL?.trim() || file.webhook_url?.trim() || undefined;
+  const customStatus = env.CUSTOM_STATUS?.trim() || file.custom_status?.trim() || undefined;
 
   return appConfigSchema.parse({
-    token,
-    channelIds,
+    token: env.DISCORD_TOKEN?.trim() || file.token?.trim() || "",
+    channelIds: resolveChannelIds(env.CHANNEL_IDS, file.channel_ids),
     cooldownHours,
     cooldownMinHours,
     cooldownMaxHours,
-    disboardBotId,
+    disboardBotId:
+      env.DISBOARD_BOT_ID?.trim() || file.disboard_bot_id?.trim() || DEFAULT_DISBOARD_BOT_ID,
     webhookUrl,
-    logLevel,
-    status,
+    logLevel: (env.LOG_LEVEL?.trim() || file.log_level || "info") as LogLevel,
+    status: env.STATUS?.trim().toLowerCase() || file.status || "invisible",
     customStatus,
   });
 }
