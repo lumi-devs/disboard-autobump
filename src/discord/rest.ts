@@ -11,6 +11,7 @@ import {
 } from "./types";
 
 const DISCORD_API_BASE = "https://discord.com/api/v10";
+const DEFAULT_RATE_LIMIT_MS = 15_000;
 const USER_AGENT =
   "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
@@ -53,12 +54,15 @@ export class DiscordRest {
         return Math.round(body.retry_after * 1000);
       }
     } catch {
-      const header = Number(response.headers.get("retry-after"));
-      if (Number.isFinite(header) && header > 0) {
-        return Math.round(header * 1000);
-      }
+      // Fall back to the Retry-After header when the body is not JSON.
     }
-    return 15_000;
+
+    const headerSeconds = Number(response.headers.get("retry-after"));
+    if (Number.isFinite(headerSeconds) && headerSeconds > 0) {
+      return Math.round(headerSeconds * 1000);
+    }
+
+    return DEFAULT_RATE_LIMIT_MS;
   }
 
   private async parseErrorDetail(response: Response): Promise<string> {

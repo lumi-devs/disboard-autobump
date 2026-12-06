@@ -15,7 +15,7 @@ interface MessageWaiter {
   nonce: string;
   channelId: string;
   authorId: string;
-  resolve: (msg: APIMessage) => void;
+  resolve: (msg: APIMessage | null) => void;
 }
 
 function generateNonce(): string {
@@ -55,6 +55,9 @@ export class RawDiscordClient {
 
   destroy(): void {
     this.gateway.destroy();
+    for (const waiter of this.waiters) {
+      waiter.resolve(null);
+    }
   }
 
   private handleMessageCreate(msg: APIMessage): void {
@@ -64,34 +67,40 @@ export class RawDiscordClient {
         msg.channel_id === waiter.channelId && msg.author.id === waiter.authorId;
 
       if (matchesNonce || matchesChannelAuthor) {
-        this.waiters.delete(waiter);
         waiter.resolve(msg);
       }
     }
   }
 
-  private waitForReply(
+  private createReplyWaiter(
     nonce: string,
     channelId: string,
     authorId: string,
-  ): Promise<APIMessage | null> {
-    return new Promise((resolve) => {
-      const waiter: MessageWaiter = {
-        nonce,
-        channelId,
-        authorId,
-        resolve: (msg) => {
-          clearTimeout(timer);
-          resolve(msg);
-        },
-      };
-      const timer = setTimeout(() => {
-        this.waiters.delete(waiter);
-        resolve(null);
-      }, REPLY_TIMEOUT_MS);
+  ): { promise: Promise<APIMessage | null>; cancel: () => void } {
+    let settle!: (msg: APIMessage | null) => void;
+    let timer: ReturnType<typeof setTimeout>;
 
+    const waiter: MessageWaiter = {
+      nonce,
+      channelId,
+      authorId,
+      resolve: (msg) => {
+        clearTimeout(timer);
+        this.waiters.delete(waiter);
+        settle(msg);
+      },
+    };
+
+    const promise = new Promise<APIMessage | null>((resolve) => {
+      settle = resolve;
+      timer = setTimeout(() => waiter.resolve(null), REPLY_TIMEOUT_MS);
       this.waiters.add(waiter);
     });
+
+    return {
+      promise,
+      cancel: () => waiter.resolve(null),
+    };
   }
 
   async triggerBump(
@@ -110,17 +119,22 @@ export class RawDiscordClient {
 
     const entry = await this.rest.findSlashCommand(channelId, guildId, disboardBotId, "bump");
     const nonce = generateNonce();
-    const replyPromise = this.waitForReply(nonce, channelId, disboardBotId);
+    const replyWaiter = this.createReplyWaiter(nonce, channelId, disboardBotId);
 
-    await this.rest.sendSlashInteraction({
-      sessionId,
-      channelId,
-      guildId,
-      entry,
-      nonce,
-    });
+    try {
+      await this.rest.sendSlashInteraction({
+        sessionId,
+        channelId,
+        guildId,
+        entry,
+        nonce,
+      });
+    } catch (error) {
+      replyWaiter.cancel();
+      throw error;
+    }
 
-    const reply = await replyPromise;
+    const reply = await replyWaiter.promise;
     return { channelName, reply };
   }
 }

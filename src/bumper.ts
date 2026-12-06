@@ -51,7 +51,8 @@ export function extractDisboardReply(message: APIMessage | null): string | null 
 
 export function parseDisboardCooldownMinutes(replyText: string): number | null {
   const match = replyText.match(/please wait another\s+(\d+)\s+minute/i);
-  const minutes = match?.[1] ? Number(match[1]) : NaN;
+  if (!match?.[1]) return null;
+  const minutes = Number(match[1]);
   return Number.isFinite(minutes) && minutes > 0 ? minutes : null;
 }
 
@@ -171,31 +172,39 @@ export class BumpRunner {
       );
       return { status: "success", nextDelayMs, reply };
     } catch (error) {
-      if (error instanceof DiscordGatewayDisconnectedError) return { status: "paused" };
-
-      state.consecutiveFailures += 1;
-      const backoffMs =
-        error instanceof DiscordRateLimitError
-          ? error.retryAfterMs
-          : Math.min(BASE_RETRY_MS * 2 ** (state.consecutiveFailures - 1), MAX_RETRY_MS);
-
-      const message = error instanceof Error ? error.message : String(error);
-      this.logger.error("Error executing /bump command", {
-        channelId,
-        consecutiveFailures: state.consecutiveFailures,
-        error: message,
-      });
-      await sendWebhookNotification(
-        this.config.webhookUrl,
-        {
-          title: "Disboard Bump Failed",
-          description: `Failed to trigger \`/bump\` in <#${channelId}>: ${message}`,
-          color: WEBHOOK_COLORS.ERROR,
-        },
-        this.logger,
-      );
-      return { status: "error", nextDelayMs: backoffMs };
+      return this.handleBumpError(channelId, state, error);
     }
+  }
+
+  private async handleBumpError(
+    channelId: string,
+    state: ChannelState,
+    error: unknown,
+  ): Promise<ChannelBumpResult> {
+    if (error instanceof DiscordGatewayDisconnectedError) return { status: "paused" };
+
+    state.consecutiveFailures += 1;
+    const backoffMs =
+      error instanceof DiscordRateLimitError
+        ? error.retryAfterMs
+        : Math.min(BASE_RETRY_MS * 2 ** (state.consecutiveFailures - 1), MAX_RETRY_MS);
+
+    const message = error instanceof Error ? error.message : String(error);
+    this.logger.error("Error executing /bump command", {
+      channelId,
+      consecutiveFailures: state.consecutiveFailures,
+      error: message,
+    });
+    await sendWebhookNotification(
+      this.config.webhookUrl,
+      {
+        title: "Disboard Bump Failed",
+        description: `Failed to trigger \`/bump\` in <#${channelId}>: ${message}`,
+        color: WEBHOOK_COLORS.ERROR,
+      },
+      this.logger,
+    );
+    return { status: "error", nextDelayMs: backoffMs };
   }
 
   private async tickChannel(channelId: string): Promise<void> {

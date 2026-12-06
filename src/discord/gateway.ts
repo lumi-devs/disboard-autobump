@@ -12,6 +12,7 @@ import type { Logger } from "../logger";
 import type { DiscordClientEvents, PresenceConfig } from "./types";
 
 const DEFAULT_GATEWAY_URL = "wss://gateway.discord.gg/?v=10&encoding=json";
+const BASE_RECONNECT_DELAY_MS = 1000;
 const MAX_RECONNECT_DELAY_MS = 60_000;
 
 const FATAL_CLOSE_CODES = new Set<number>([
@@ -64,28 +65,37 @@ export class DiscordGateway {
     this.destroyed = true;
     this.connected = false;
     this.clearTimers();
-    if (this.ws) {
-      try {
-        this.ws.close(1000, "Client shutdown");
-      } catch {
-        // ignore close errors during shutdown
-      }
-      this.ws = null;
-    }
+    this.closeActiveSocket(1000, "Client shutdown");
+  }
+
+  private clearHeartbeatTimers(): void {
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    if (this.heartbeatJitterTimer) clearTimeout(this.heartbeatJitterTimer);
+    this.heartbeatTimer = null;
+    this.heartbeatJitterTimer = null;
   }
 
   private clearTimers(): void {
-    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
-    if (this.heartbeatJitterTimer) clearTimeout(this.heartbeatJitterTimer);
+    this.clearHeartbeatTimers();
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
-    this.heartbeatTimer = null;
-    this.heartbeatJitterTimer = null;
     this.reconnectTimer = null;
+  }
+
+  private closeActiveSocket(code: number, reason: string): void {
+    const ws = this.ws;
+    if (!ws) return;
+    this.ws = null;
+    try {
+      ws.close(code, reason);
+    } catch {
+      // Ignore close errors during teardown or replacement.
+    }
   }
 
   private openSocket(url: string, isResume: boolean): void {
     if (this.destroyed) return;
     this.clearTimers();
+    this.closeActiveSocket(1000, "Reopening connection");
 
     const wsUrl = url.includes("?") ? url : `${url}?v=10&encoding=json`;
     this.logger.debug("Connecting to Discord Gateway", { url: wsUrl, isResume });
@@ -94,6 +104,7 @@ export class DiscordGateway {
     this.ws = ws;
 
     ws.addEventListener("message", (event) => {
+      if (this.ws !== ws) return;
       try {
         const payload = JSON.parse(String(event.data)) as GatewayReceivePayload;
         this.handlePayload(payload, isResume);
@@ -105,13 +116,19 @@ export class DiscordGateway {
     });
 
     ws.addEventListener("close", (event) => this.handleClose(ws, event.code, event.reason));
-    ws.addEventListener("error", () => this.logger.warn("Discord Gateway WebSocket error"));
+    ws.addEventListener("error", () => {
+      if (this.ws === ws) {
+        this.logger.warn("Discord Gateway WebSocket error");
+      }
+    });
   }
 
   private handleClose(ws: WebSocket, code: number, rawReason: string): void {
+    if (this.ws !== ws) return;
+
+    this.ws = null;
     this.connected = false;
     this.clearTimers();
-    if (this.ws === ws) this.ws = null;
     if (this.destroyed) return;
 
     const reason = rawReason || "Unknown";
@@ -130,7 +147,10 @@ export class DiscordGateway {
   private scheduleReconnect(): void {
     if (this.destroyed) return;
     this.reconnectAttempts += 1;
-    const delayMs = Math.min(1000 * 2 ** (this.reconnectAttempts - 1), MAX_RECONNECT_DELAY_MS);
+    const delayMs = Math.min(
+      BASE_RECONNECT_DELAY_MS * 2 ** (this.reconnectAttempts - 1),
+      MAX_RECONNECT_DELAY_MS,
+    );
     const canResume = this.sessionId !== null && this.seq !== null;
 
     this.logger.info(`Reconnecting to Discord Gateway in ${Math.round(delayMs / 1000)}s`, {
@@ -151,8 +171,7 @@ export class DiscordGateway {
   }
 
   private startHeartbeat(intervalMs: number): void {
-    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
-    if (this.heartbeatJitterTimer) clearTimeout(this.heartbeatJitterTimer);
+    this.clearHeartbeatTimers();
     this.ackReceived = true;
 
     const beat = () => {
@@ -267,25 +286,23 @@ export class DiscordGateway {
   private handleDispatch(
     payload: Extract<GatewayReceivePayload, { op: GatewayOpcodes.Dispatch }>,
   ): void {
-    if (payload.t === GatewayDispatchEvents.Ready) {
-      this.sessionId = payload.d.session_id;
-      this.resumeUrl = payload.d.resume_gateway_url;
-      this.connected = true;
-      this.reconnectAttempts = 0;
-      this.handlers.onReady?.(payload.d.user);
-      return;
-    }
-
-    if (payload.t === GatewayDispatchEvents.Resumed) {
-      this.connected = true;
-      this.reconnectAttempts = 0;
-      this.logger.info("Discord Gateway session resumed");
-      this.handlers.onResumed?.();
-      return;
-    }
-
-    if (payload.t === GatewayDispatchEvents.MessageCreate) {
-      this.handlers.onMessageCreate?.(payload.d);
+    switch (payload.t) {
+      case GatewayDispatchEvents.Ready:
+        this.sessionId = payload.d.session_id;
+        this.resumeUrl = payload.d.resume_gateway_url;
+        this.connected = true;
+        this.reconnectAttempts = 0;
+        this.handlers.onReady?.(payload.d.user);
+        break;
+      case GatewayDispatchEvents.Resumed:
+        this.connected = true;
+        this.reconnectAttempts = 0;
+        this.logger.info("Discord Gateway session resumed");
+        this.handlers.onResumed?.();
+        break;
+      case GatewayDispatchEvents.MessageCreate:
+        this.handlers.onMessageCreate?.(payload.d);
+        break;
     }
   }
 }

@@ -7,16 +7,18 @@ const LOG_PRIORITY: Record<LogLevel, number> = {
   error: 40,
 };
 
+const CONSOLE_METHOD: Record<LogLevel, "log" | "warn" | "error"> = {
+  debug: "log",
+  info: "log",
+  warn: "warn",
+  error: "error",
+};
+
 export interface Logger {
   debug(message: string, meta?: Record<string, unknown>): void;
   info(message: string, meta?: Record<string, unknown>): void;
   warn(message: string, meta?: Record<string, unknown>): void;
   error(message: string, meta?: Record<string, unknown>): void;
-}
-
-function formatMeta(meta?: Record<string, unknown>): string {
-  if (!meta || Object.keys(meta).length === 0) return "";
-  return ` ${JSON.stringify(meta)}`;
 }
 
 export function createLogger(level: LogLevel = "info"): Logger {
@@ -25,15 +27,10 @@ export function createLogger(level: LogLevel = "info"): Logger {
   const write = (msgLevel: LogLevel, message: string, meta?: Record<string, unknown>): void => {
     if (LOG_PRIORITY[msgLevel] < minPriority) return;
     const timestamp = new Date().toISOString();
-    const line = `[${timestamp}] [${msgLevel.toUpperCase()}] ${message}${formatMeta(meta)}`;
-
-    if (msgLevel === "error") {
-      console.error(line);
-    } else if (msgLevel === "warn") {
-      console.warn(line);
-    } else {
-      console.log(line);
-    }
+    const suffix = meta && Object.keys(meta).length > 0 ? ` ${JSON.stringify(meta)}` : "";
+    console[CONSOLE_METHOD[msgLevel]](
+      `[${timestamp}] [${msgLevel.toUpperCase()}] ${message}${suffix}`,
+    );
   };
 
   return {

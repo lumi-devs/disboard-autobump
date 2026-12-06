@@ -20,45 +20,40 @@ function buildWebhookUrl(rawUrl: string): string {
   return url.toString();
 }
 
-export async function sendWebhookNotification(
-  webhookUrl: string | undefined,
+function buildContainerComponents(
   notification: WebhookNotification,
-  logger: Logger,
-): Promise<void> {
-  if (!webhookUrl) return;
-
-  const containerComponents: Array<Record<string, unknown>> = [
+): Array<Record<string, unknown>> {
+  const components: Array<Record<string, unknown>> = [
     {
       type: ComponentType.TextDisplay,
       content: `### ${notification.title}\n${notification.description}`,
     },
   ];
 
-  if (notification.fields && notification.fields.length > 0) {
-    containerComponents.push({
-      type: ComponentType.Separator,
-      divider: true,
-      spacing: SeparatorSpacingSize.Small,
-    });
-    for (const field of notification.fields) {
-      containerComponents.push({
+  if (notification.fields?.length) {
+    components.push(
+      { type: ComponentType.Separator, divider: true, spacing: SeparatorSpacingSize.Small },
+      ...notification.fields.map((field) => ({
         type: ComponentType.TextDisplay,
         content: `**${field.name}**\n${field.value}`,
-      });
-    }
+      })),
+    );
   }
 
-  containerComponents.push(
-    {
-      type: ComponentType.Separator,
-      divider: false,
-      spacing: SeparatorSpacingSize.Small,
-    },
-    {
-      type: ComponentType.TextDisplay,
-      content: `-# <t:${Math.floor(Date.now() / 1000)}:R>`,
-    },
+  components.push(
+    { type: ComponentType.Separator, divider: false, spacing: SeparatorSpacingSize.Small },
+    { type: ComponentType.TextDisplay, content: `-# <t:${Math.floor(Date.now() / 1000)}:R>` },
   );
+
+  return components;
+}
+
+export async function sendWebhookNotification(
+  webhookUrl: string | undefined,
+  notification: WebhookNotification,
+  logger: Logger,
+): Promise<void> {
+  if (!webhookUrl) return;
 
   try {
     const response = await fetch(buildWebhookUrl(webhookUrl), {
@@ -70,7 +65,7 @@ export async function sendWebhookNotification(
           {
             type: ComponentType.Container,
             accent_color: notification.color,
-            components: containerComponents,
+            components: buildContainerComponents(notification),
           },
         ],
       }),

@@ -1,10 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { z } from "zod";
-import type { LogLevel } from "./logger";
 
 export const DEFAULT_DISBOARD_BOT_ID = "302050872383242240";
 
 const SNOWFLAKE_REGEX = /^\d{17,20}$/;
+const LOG_LEVELS = ["debug", "info", "warn", "error"] as const;
 const PRESENCE_STATUSES = ["online", "idle", "dnd", "invisible", "offline"] as const;
 
 export type DiscordPresenceStatus = "online" | "idle" | "dnd" | "invisible";
@@ -25,7 +25,7 @@ const fileSchema = z
     cooldown_max: z.number().positive().optional(),
     disboard_bot_id: z.string().optional(),
     webhook_url: z.string().optional(),
-    log_level: z.enum(["debug", "info", "warn", "error"]).optional(),
+    log_level: z.enum(LOG_LEVELS).optional(),
     status: z.enum(PRESENCE_STATUSES).optional(),
     custom_status: z.string().optional(),
   })
@@ -46,7 +46,7 @@ export const appConfigSchema = z
     cooldownMaxHours: z.number().positive().optional(),
     disboardBotId: snowflakeSchema.default(DEFAULT_DISBOARD_BOT_ID),
     webhookUrl: z.string().url("WEBHOOK_URL must be a valid URL").optional(),
-    logLevel: z.enum(["debug", "info", "warn", "error"]).default("info"),
+    logLevel: z.enum(LOG_LEVELS).default("info"),
     status: z
       .enum(PRESENCE_STATUSES)
       .default("invisible")
@@ -69,8 +69,12 @@ export const appConfigSchema = z
 
 export type AppConfig = z.infer<typeof appConfigSchema>;
 
+function envString(value: string | undefined): string | undefined {
+  return value?.trim() || undefined;
+}
+
 function envNumber(value: string | undefined, name: string): number | undefined {
-  const trimmed = value?.trim();
+  const trimmed = envString(value);
   if (!trimmed) return undefined;
   const num = Number(trimmed);
   if (!Number.isFinite(num) || num <= 0) {
@@ -79,25 +83,20 @@ function envNumber(value: string | undefined, name: string): number | undefined 
   return num;
 }
 
+function splitCsv(value: string): string[] {
+  return value
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
 function resolveChannelIds(
   envValue: string | undefined,
   fileValue: z.infer<typeof fileSchema>["channel_ids"],
 ): string[] {
-  if (envValue?.trim()) {
-    return envValue
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-  }
-  if (Array.isArray(fileValue)) {
-    return fileValue.map((v) => String(v).trim()).filter(Boolean);
-  }
-  if (fileValue !== undefined) {
-    return String(fileValue)
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-  }
+  if (envString(envValue)) return splitCsv(envValue as string);
+  if (Array.isArray(fileValue)) return fileValue.map((v) => String(v).trim()).filter(Boolean);
+  if (fileValue !== undefined) return splitCsv(String(fileValue));
   return [];
 }
 
@@ -114,14 +113,11 @@ function resolveCooldowns(
     cooldownMinHours === undefined &&
     cooldownMaxHours === undefined
   ) {
-    cooldownMinHours = 2;
-    cooldownMaxHours = 5;
-  } else if (cooldownMinHours !== undefined && cooldownMaxHours === undefined) {
-    cooldownMaxHours = cooldownMinHours;
-  } else if (cooldownMaxHours !== undefined && cooldownMinHours === undefined) {
-    cooldownMinHours = cooldownMaxHours;
+    return { cooldownHours, cooldownMinHours: 2, cooldownMaxHours: 5 };
   }
 
+  cooldownMinHours ??= cooldownMaxHours;
+  cooldownMaxHours ??= cooldownMinHours;
   return { cooldownHours, cooldownMinHours, cooldownMaxHours };
 }
 
@@ -139,20 +135,18 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
     : {};
 
   const { cooldownHours, cooldownMinHours, cooldownMaxHours } = resolveCooldowns(env, file);
-  const webhookUrl = env.WEBHOOK_URL?.trim() || file.webhook_url?.trim() || undefined;
-  const customStatus = env.CUSTOM_STATUS?.trim() || file.custom_status?.trim() || undefined;
 
   return appConfigSchema.parse({
-    token: env.DISCORD_TOKEN?.trim() || file.token?.trim() || "",
+    token: envString(env.DISCORD_TOKEN) ?? envString(file.token) ?? "",
     channelIds: resolveChannelIds(env.CHANNEL_IDS, file.channel_ids),
     cooldownHours,
     cooldownMinHours,
     cooldownMaxHours,
     disboardBotId:
-      env.DISBOARD_BOT_ID?.trim() || file.disboard_bot_id?.trim() || DEFAULT_DISBOARD_BOT_ID,
-    webhookUrl,
-    logLevel: (env.LOG_LEVEL?.trim() || file.log_level || "info") as LogLevel,
-    status: env.STATUS?.trim().toLowerCase() || file.status || "invisible",
-    customStatus,
+      envString(env.DISBOARD_BOT_ID) ?? envString(file.disboard_bot_id) ?? DEFAULT_DISBOARD_BOT_ID,
+    webhookUrl: envString(env.WEBHOOK_URL) ?? envString(file.webhook_url),
+    logLevel: envString(env.LOG_LEVEL) ?? file.log_level ?? "info",
+    status: envString(env.STATUS)?.toLowerCase() ?? file.status ?? "invisible",
+    customStatus: envString(env.CUSTOM_STATUS) ?? envString(file.custom_status),
   });
 }
