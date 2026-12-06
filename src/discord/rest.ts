@@ -15,6 +15,31 @@ const DEFAULT_RATE_LIMIT_MS = 15_000;
 const USER_AGENT =
   "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
+async function parseRateLimitMs(response: Response): Promise<number> {
+  try {
+    const body = (await response.json()) as { retry_after?: number };
+    if (typeof body.retry_after === "number" && body.retry_after > 0) {
+      return Math.round(body.retry_after * 1000);
+    }
+  } catch {
+    // Fall back to the Retry-After header when the body is not JSON.
+  }
+
+  const headerSeconds = Number(response.headers.get("retry-after"));
+  return Number.isFinite(headerSeconds) && headerSeconds > 0
+    ? Math.round(headerSeconds * 1000)
+    : DEFAULT_RATE_LIMIT_MS;
+}
+
+async function parseErrorDetail(response: Response): Promise<string> {
+  try {
+    const err = (await response.json()) as RESTError;
+    return `${err.code}: ${err.message}`;
+  } catch {
+    return (await response.text()).slice(0, 300);
+  }
+}
+
 export class DiscordRest {
   private readonly channelCache = new Map<string, APIChannel>();
   private readonly commandCache = new Map<string, CachedSlashCommand>();
@@ -22,56 +47,26 @@ export class DiscordRest {
   constructor(private readonly token: string) {}
 
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
-    const isFormData = init.body instanceof FormData;
     const response = await fetch(`${DISCORD_API_BASE}${path}`, {
       ...init,
       headers: {
         Authorization: this.token,
         "User-Agent": USER_AGENT,
-        ...(isFormData ? {} : { "Content-Type": "application/json" }),
+        ...(init.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
         ...(init.headers as Record<string, string> | undefined),
       },
     });
 
     if (response.status === 429) {
-      const retryMs = await this.parseRateLimitMs(response);
-      throw new DiscordRateLimitError(retryMs);
+      throw new DiscordRateLimitError(await parseRateLimitMs(response));
     }
-
     if (!response.ok) {
-      const detail = await this.parseErrorDetail(response);
-      throw new Error(`Discord REST ${response.status} on ${path}: ${detail}`);
+      throw new Error(
+        `Discord REST ${response.status} on ${path}: ${await parseErrorDetail(response)}`,
+      );
     }
 
-    if (response.status === 204) return undefined as T;
-    return (await response.json()) as T;
-  }
-
-  private async parseRateLimitMs(response: Response): Promise<number> {
-    try {
-      const body = (await response.json()) as { retry_after?: number };
-      if (typeof body.retry_after === "number" && body.retry_after > 0) {
-        return Math.round(body.retry_after * 1000);
-      }
-    } catch {
-      // Fall back to the Retry-After header when the body is not JSON.
-    }
-
-    const headerSeconds = Number(response.headers.get("retry-after"));
-    if (Number.isFinite(headerSeconds) && headerSeconds > 0) {
-      return Math.round(headerSeconds * 1000);
-    }
-
-    return DEFAULT_RATE_LIMIT_MS;
-  }
-
-  private async parseErrorDetail(response: Response): Promise<string> {
-    try {
-      const err = (await response.json()) as RESTError;
-      return `${err.code}: ${err.message}`;
-    } catch {
-      return (await response.text()).slice(0, 300);
-    }
+    return response.status === 204 ? (undefined as T) : ((await response.json()) as T);
   }
 
   async getChannel(channelId: string): Promise<APIChannel> {
@@ -100,7 +95,6 @@ export class DiscordRest {
     const res = await this.request<ApplicationCommandIndexResponse>(indexPath);
     const app = res.applications?.find((a) => a.id === botOrAppId || a.bot_id === botOrAppId);
     const applicationId = app?.id ?? botOrAppId;
-
     const command = res.application_commands?.find(
       (c) =>
         c.application_id === applicationId &&
@@ -126,29 +120,27 @@ export class DiscordRest {
     nonce: string;
   }): Promise<void> {
     const { sessionId, channelId, guildId, entry, nonce } = params;
-    const payload = {
-      type: InteractionType.ApplicationCommand,
-      application_id: entry.applicationId,
-      guild_id: guildId,
-      channel_id: channelId,
-      session_id: sessionId,
-      data: {
-        version: entry.command.version,
-        id: entry.command.id,
-        name: entry.command.name_default || entry.command.name,
-        type: entry.command.type ?? ApplicationCommandType.ChatInput,
-        options: [],
-        attachments: [],
-      },
-      nonce,
-    };
-
     const form = new FormData();
-    form.append("payload_json", JSON.stringify(payload));
+    form.append(
+      "payload_json",
+      JSON.stringify({
+        type: InteractionType.ApplicationCommand,
+        application_id: entry.applicationId,
+        guild_id: guildId,
+        channel_id: channelId,
+        session_id: sessionId,
+        data: {
+          version: entry.command.version,
+          id: entry.command.id,
+          name: entry.command.name_default || entry.command.name,
+          type: entry.command.type ?? ApplicationCommandType.ChatInput,
+          options: [],
+          attachments: [],
+        },
+        nonce,
+      }),
+    );
 
-    await this.request<void>("/interactions", {
-      method: "POST",
-      body: form,
-    });
+    await this.request<void>("/interactions", { method: "POST", body: form });
   }
 }

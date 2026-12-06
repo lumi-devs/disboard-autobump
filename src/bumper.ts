@@ -20,16 +20,19 @@ export interface ChannelBumpResult {
   reply?: string | null;
 }
 
+type RunnerState = "running" | "paused" | "stopped";
+
 interface ChannelState {
   timer: ReturnType<typeof setTimeout> | null;
   nextBumpAt: number | null;
   consecutiveFailures: number;
-  running: boolean;
+  isRunning: boolean;
 }
 
 const BASE_RETRY_MS = 15_000;
 const MAX_RETRY_MS = 15 * 60_000;
 const COOLDOWN_BUFFER_MS = 60_000;
+const RESUME_MIN_DELAY_MS = 2_000;
 
 function stripDisboardPromo(text: string): string {
   return text.split(/\n\s*\*\*Bump sooner with DISBOARD Pro\./i)[0]?.trim() ?? text.trim();
@@ -42,12 +45,13 @@ export function extractDisboardReply(message: APIMessage | null): string | null 
   if (message.content?.trim()) parts.push(stripDisboardPromo(message.content));
 
   for (const embed of message.embeds ?? []) {
-    if (embed.description?.trim()) parts.push(stripDisboardPromo(embed.description));
-    else if (embed.title?.trim()) parts.push(embed.title.trim());
+    const text = embed.description?.trim()
+      ? stripDisboardPromo(embed.description)
+      : embed.title?.trim();
+    if (text) parts.push(text);
   }
 
-  const combined = parts.filter(Boolean).join(" — ");
-  return combined || null;
+  return parts.filter(Boolean).join(" — ") || null;
 }
 
 export function parseDisboardCooldownMinutes(replyText: string): number | null {
@@ -59,8 +63,7 @@ export function parseDisboardCooldownMinutes(replyText: string): number | null {
 
 export class BumpRunner {
   private readonly channels = new Map<string, ChannelState>();
-  private stopped = false;
-  private paused = false;
+  private state: RunnerState = "stopped";
 
   constructor(
     private readonly transport: BumpTransport,
@@ -73,62 +76,47 @@ export class BumpRunner {
         timer: null,
         nextBumpAt: null,
         consecutiveFailures: 0,
-        running: false,
+        isRunning: false,
       });
     }
   }
 
   start(): void {
-    this.stopped = false;
-    this.paused = false;
+    this.state = "running";
     this.logger.info("Starting per-channel autobump scheduler", {
       channels: this.config.channelIds,
       disboardBotId: this.config.disboardBotId,
     });
-    for (const channelId of this.config.channelIds) this.scheduleChannel(channelId, 0);
+    for (const channelId of this.config.channelIds) {
+      this.scheduleChannel(channelId, 0);
+    }
   }
 
   pause(): void {
-    if (this.paused || this.stopped) return;
-    this.paused = true;
+    if (this.state !== "running") return;
+    this.state = "paused";
     this.clearAllTimers();
     this.logger.warn("Paused bump timers while Discord Gateway is disconnected");
   }
 
   resume(): void {
-    if (!this.paused || this.stopped) return;
-    this.paused = false;
+    if (this.state !== "paused") return;
+    this.state = "running";
     this.logger.info("Resuming per-channel bump timers after Gateway reconnect");
+
     const now = Date.now();
-    for (const [channelId, state] of this.channels) {
-      const remainingMs = state.nextBumpAt ? Math.max(2_000, state.nextBumpAt - now) : 2_000;
+    for (const [channelId, channel] of this.channels) {
+      const remainingMs = channel.nextBumpAt
+        ? Math.max(RESUME_MIN_DELAY_MS, channel.nextBumpAt - now)
+        : RESUME_MIN_DELAY_MS;
       this.scheduleChannel(channelId, remainingMs);
     }
   }
 
   stop(): void {
-    this.stopped = true;
-    this.paused = true;
+    this.state = "stopped";
     this.clearAllTimers();
     this.logger.info("Autobump scheduler stopped");
-  }
-
-  private clearAllTimers(): void {
-    for (const state of this.channels.values()) {
-      if (state.timer) {
-        clearTimeout(state.timer);
-        state.timer = null;
-      }
-    }
-  }
-
-  private scheduleChannel(channelId: string, delayMs: number): void {
-    if (this.stopped || this.paused) return;
-    const state = this.channels.get(channelId);
-    if (!state) return;
-    if (state.timer) clearTimeout(state.timer);
-    state.nextBumpAt = Date.now() + delayMs;
-    state.timer = setTimeout(() => void this.tickChannel(channelId), delayMs);
   }
 
   async bumpChannel(channelId: string): Promise<ChannelBumpResult> {
@@ -141,9 +129,10 @@ export class BumpRunner {
         channelId,
         this.config.disboardBotId,
       );
+      state.consecutiveFailures = 0;
+
       const reply = extractDisboardReply(rawReply);
       const waitMinutes = reply ? parseDisboardCooldownMinutes(reply) : null;
-      state.consecutiveFailures = 0;
 
       if (waitMinutes !== null) {
         const nextDelayMs = waitMinutes * 60_000 + COOLDOWN_BUFFER_MS;
@@ -153,33 +142,51 @@ export class BumpRunner {
           waitMinutes,
           reply,
         });
-        await sendWebhookNotification(
-          this.config.webhookUrl,
-          {
-            title: "Disboard Bump On Cooldown",
-            description: `Disboard reported a cooldown in <#${channelId}> (${waitMinutes}m remaining).`,
-            color: WEBHOOK_COLORS.INFO,
-          },
-          this.logger,
+        await this.notify(
+          "Disboard Bump On Cooldown",
+          `Disboard reported a cooldown in <#${channelId}> (${waitMinutes}m remaining).`,
+          WEBHOOK_COLORS.INFO,
         );
         return { status: "cooldown", nextDelayMs, waitMinutes, reply };
       }
 
       const nextDelayMs = calculateCooldownMs(this.config, this.rng);
       this.logger.info("Bump command sent successfully", { channelId, channelName });
-      await sendWebhookNotification(
-        this.config.webhookUrl,
-        {
-          title: "Disboard Bump Sent",
-          description: `Triggered \`/bump\` in <#${channelId}>.`,
-          color: WEBHOOK_COLORS.SUCCESS,
-        },
-        this.logger,
+      await this.notify(
+        "Disboard Bump Sent",
+        `Triggered \`/bump\` in <#${channelId}>.`,
+        WEBHOOK_COLORS.SUCCESS,
       );
       return { status: "success", nextDelayMs, reply };
     } catch (error) {
       return this.handleBumpError(channelId, state, error);
     }
+  }
+
+  private clearAllTimers(): void {
+    for (const state of this.channels.values()) {
+      if (!state.timer) continue;
+      clearTimeout(state.timer);
+      state.timer = null;
+    }
+  }
+
+  private scheduleChannel(channelId: string, delayMs: number): void {
+    if (this.state !== "running") return;
+    const channel = this.channels.get(channelId);
+    if (!channel) return;
+    if (channel.timer) clearTimeout(channel.timer);
+
+    channel.nextBumpAt = Date.now() + delayMs;
+    channel.timer = setTimeout(() => void this.tickChannel(channelId), delayMs);
+  }
+
+  private notify(title: string, description: string, color: number): Promise<void> {
+    return sendWebhookNotification(
+      this.config.webhookUrl,
+      { title, description, color },
+      this.logger,
+    );
   }
 
   private async handleBumpError(
@@ -201,27 +208,23 @@ export class BumpRunner {
       consecutiveFailures: state.consecutiveFailures,
       error: message,
     });
-    await sendWebhookNotification(
-      this.config.webhookUrl,
-      {
-        title: "Disboard Bump Failed",
-        description: `Failed to trigger \`/bump\` in <#${channelId}>: ${message}`,
-        color: WEBHOOK_COLORS.ERROR,
-      },
-      this.logger,
+    await this.notify(
+      "Disboard Bump Failed",
+      `Failed to trigger \`/bump\` in <#${channelId}>: ${message}`,
+      WEBHOOK_COLORS.ERROR,
     );
     return { status: "error", nextDelayMs: backoffMs };
   }
 
   private async tickChannel(channelId: string): Promise<void> {
-    if (this.stopped || this.paused) return;
-    const state = this.channels.get(channelId);
-    if (!state || state.running) return;
+    if (this.state !== "running") return;
+    const channel = this.channels.get(channelId);
+    if (!channel || channel.isRunning) return;
 
-    state.running = true;
+    channel.isRunning = true;
     try {
       const result = await this.bumpChannel(channelId);
-      if (this.stopped || this.paused || result.status === "paused") return;
+      if (this.state !== "running" || result.status === "paused") return;
 
       const delayMs = result.nextDelayMs ?? BASE_RETRY_MS;
       this.logger.info(`Next bump for channel ${channelId} in ${formatDuration(delayMs)}`, {
@@ -230,7 +233,7 @@ export class BumpRunner {
       });
       this.scheduleChannel(channelId, delayMs);
     } finally {
-      state.running = false;
+      channel.isRunning = false;
     }
   }
 }

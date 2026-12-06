@@ -1,18 +1,18 @@
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
-const LOG_PRIORITY: Record<LogLevel, number> = {
+const LOG_PRIORITY = {
   debug: 10,
   info: 20,
   warn: 30,
   error: 40,
-};
+} as const satisfies Record<LogLevel, number>;
 
-const CONSOLE_METHOD: Record<LogLevel, "log" | "warn" | "error"> = {
+const CONSOLE_METHOD = {
   debug: "log",
   info: "log",
   warn: "warn",
   error: "error",
-};
+} as const satisfies Record<LogLevel, "log" | "warn" | "error">;
 
 export interface Logger {
   debug(message: string, meta?: Record<string, unknown>): void;

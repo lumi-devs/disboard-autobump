@@ -9,15 +9,14 @@ function startHealthServer(port: number, isHealthy: () => boolean): ReturnType<t
     hostname: "127.0.0.1",
     port,
     fetch(req) {
-      const url = new URL(req.url);
-      if (url.pathname === "/health") {
-        const connected = isHealthy();
-        return Response.json(
-          { status: connected ? "ok" : "degraded", connected },
-          { status: connected ? 200 : 503 },
-        );
+      if (new URL(req.url).pathname !== "/health") {
+        return new Response("Not Found", { status: 404 });
       }
-      return new Response("Not Found", { status: 404 });
+      const connected = isHealthy();
+      return Response.json(
+        { status: connected ? "ok" : "degraded", connected },
+        { status: connected ? 200 : 503 },
+      );
     },
   });
 }
@@ -27,7 +26,7 @@ function main(): void {
   const logger = createLogger(config.logLevel);
   const healthPort = Number(process.env.HEALTH_PORT ?? 3000);
 
-  let started = false;
+  let hasStarted = false;
   let runner: BumpRunner | null = null;
 
   const client = new RawDiscordClient(config.token, logger, {
@@ -41,12 +40,12 @@ function main(): void {
         ...(config.customStatus ? { customStatus: config.customStatus } : {}),
       });
       client.updatePresence();
-      if (!started) {
-        started = true;
-        runner?.start();
-      } else {
+      if (hasStarted) {
         runner?.resume();
+        return;
       }
+      hasStarted = true;
+      runner?.start();
     },
     onResumed: () => {
       client.updatePresence();
@@ -65,9 +64,7 @@ function main(): void {
           color: WEBHOOK_COLORS.ERROR,
         },
         logger,
-      ).finally(() => {
-        process.exit(1);
-      });
+      ).finally(() => process.exit(1));
     },
   });
 

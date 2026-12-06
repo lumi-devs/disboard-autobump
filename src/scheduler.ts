@@ -15,18 +15,16 @@ export function calculateCooldownMs(
   config: Pick<AppConfig, "cooldownHours" | "cooldownMinHours" | "cooldownMaxHours">,
   rng: () => number = Math.random,
 ): number {
-  if (config.cooldownMinHours !== undefined && config.cooldownMaxHours !== undefined) {
-    const minMs = Math.round(config.cooldownMinHours * MS_PER_HOUR);
-    const maxMs = Math.round(config.cooldownMaxHours * MS_PER_HOUR);
-    if (minMs >= maxMs) {
-      return minMs;
-    }
-    const roll = sampleBeta22(rng);
-    return Math.min(minMs + Math.round(roll * (maxMs - minMs)), maxMs);
+  const { cooldownHours, cooldownMinHours, cooldownMaxHours } = config;
+  if (cooldownMinHours === undefined || cooldownMaxHours === undefined) {
+    return Math.round((cooldownHours ?? 2) * MS_PER_HOUR);
   }
 
-  const fixedHours = config.cooldownHours ?? 2;
-  return Math.round(fixedHours * MS_PER_HOUR);
+  const minMs = Math.round(cooldownMinHours * MS_PER_HOUR);
+  const maxMs = Math.round(cooldownMaxHours * MS_PER_HOUR);
+  if (minMs >= maxMs) return minMs;
+
+  return Math.min(minMs + Math.round(sampleBeta22(rng) * (maxMs - minMs)), maxMs);
 }
 
 export function formatDuration(ms: number): string {

@@ -1,8 +1,6 @@
 import type { APIApplicationCommand, APIUser } from "discord-api-types/v10";
 
-export type ExtendedApplicationCommand = APIApplicationCommand & {
-  name_default?: string;
-};
+export type ExtendedApplicationCommand = APIApplicationCommand & { name_default?: string };
 
 export interface ApplicationCommandIndexResponse {
   applications?: Array<{ id: string; bot_id?: string }>;

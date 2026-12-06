@@ -72,9 +72,7 @@ export async function sendWebhookNotification(
     });
 
     if (!response.ok) {
-      logger.warn("Webhook notification returned non-OK status", {
-        status: response.status,
-      });
+      logger.warn("Webhook notification returned non-OK status", { status: response.status });
     }
   } catch (error) {
     logger.warn("Failed to send webhook notification", {

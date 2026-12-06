@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -32,7 +32,7 @@ afterEach(() => {
 
 describe("loadConfig", () => {
   describe("environment and file loading", () => {
-    test("loads valid configuration from environment variables with defaults", () => {
+    it("should load valid configuration with defaults when only required env vars are set", () => {
       const config = loadFromEnv({
         DISCORD_TOKEN: VALID_TOKEN,
         CHANNEL_IDS: CHANNEL_A,
@@ -51,27 +51,31 @@ describe("loadConfig", () => {
       expect(config.customStatus).toBeUndefined();
     });
 
-    test("normalizes status case, maps offline to invisible, and trims customStatus", () => {
-      const offline = loadFromEnv({
+    it("should map offline status to invisible and trim customStatus when set", () => {
+      const config = loadFromEnv({
         DISCORD_TOKEN: VALID_TOKEN,
         CHANNEL_IDS: CHANNEL_A,
         STATUS: "offline",
         CUSTOM_STATUS: "  chilling  ",
       });
-      expect(offline.status).toBe("invisible");
-      expect(offline.customStatus).toBe("chilling");
 
-      const online = loadFromEnv({
+      expect(config.status).toBe("invisible");
+      expect(config.customStatus).toBe("chilling");
+    });
+
+    it("should normalize uppercase status and drop blank customStatus when whitespace-only", () => {
+      const config = loadFromEnv({
         DISCORD_TOKEN: VALID_TOKEN,
         CHANNEL_IDS: CHANNEL_A,
         STATUS: "ONLINE",
         CUSTOM_STATUS: "   ",
       });
-      expect(online.status).toBe("online");
-      expect(online.customStatus).toBeUndefined();
+
+      expect(config.status).toBe("online");
+      expect(config.customStatus).toBeUndefined();
     });
 
-    test("supports comma-separated CHANNEL_IDS and env overrides over config file", () => {
+    it("should override config file values when env vars are provided", () => {
       const configPath = makeTempConfig({
         token: "file.token",
         channel_ids: ["111111111111111111"],
@@ -93,7 +97,7 @@ describe("loadConfig", () => {
       expect(config.cooldownMaxHours).toBe(2);
     });
 
-    test("reads CONFIG_PATH from env and parses numeric channel_ids from file", () => {
+    it("should load config file from CONFIG_PATH when env var is set", () => {
       const configPath = makeTempConfig({
         token: VALID_TOKEN,
         channel_ids: [CHANNEL_A, CHANNEL_B],
@@ -110,25 +114,29 @@ describe("loadConfig", () => {
   });
 
   describe("cooldown resolution", () => {
-    test("mirrors single-sided COOLDOWN_MIN or COOLDOWN_MAX to both bounds", () => {
-      const minOnly = loadFromEnv({
+    it("should mirror COOLDOWN_MIN to cooldownMaxHours when only min is provided", () => {
+      const config = loadFromEnv({
         DISCORD_TOKEN: VALID_TOKEN,
         CHANNEL_IDS: CHANNEL_A,
         COOLDOWN_MIN: "3",
       });
-      expect(minOnly.cooldownMinHours).toBe(3);
-      expect(minOnly.cooldownMaxHours).toBe(3);
 
-      const maxOnly = loadFromEnv({
+      expect(config.cooldownMinHours).toBe(3);
+      expect(config.cooldownMaxHours).toBe(3);
+    });
+
+    it("should mirror COOLDOWN_MAX to cooldownMinHours when only max is provided", () => {
+      const config = loadFromEnv({
         DISCORD_TOKEN: VALID_TOKEN,
         CHANNEL_IDS: CHANNEL_A,
         COOLDOWN_MAX: "4",
       });
-      expect(maxOnly.cooldownMinHours).toBe(4);
-      expect(maxOnly.cooldownMaxHours).toBe(4);
+
+      expect(config.cooldownMinHours).toBe(4);
+      expect(config.cooldownMaxHours).toBe(4);
     });
 
-    test("uses fixed COOLDOWN without setting range defaults", () => {
+    it("should use fixed cooldownHours when COOLDOWN is set without range", () => {
       const config = loadFromEnv({
         DISCORD_TOKEN: VALID_TOKEN,
         CHANNEL_IDS: CHANNEL_A,
@@ -140,19 +148,17 @@ describe("loadConfig", () => {
       expect(config.cooldownMaxHours).toBeUndefined();
     });
 
-    test("rejects non-positive or non-numeric cooldown env vars", () => {
-      for (const badValue of ["0", "-2", "abc"]) {
-        expect(() =>
-          loadFromEnv({
-            DISCORD_TOKEN: VALID_TOKEN,
-            CHANNEL_IDS: CHANNEL_A,
-            COOLDOWN_MIN: badValue,
-          }),
-        ).toThrow();
-      }
+    it.each(["0", "-2", "abc"])("should throw when COOLDOWN_MIN is invalid (%s)", (badValue) => {
+      expect(() =>
+        loadFromEnv({
+          DISCORD_TOKEN: VALID_TOKEN,
+          CHANNEL_IDS: CHANNEL_A,
+          COOLDOWN_MIN: badValue,
+        }),
+      ).toThrow();
     });
 
-    test("rejects cooldown_min greater than cooldown_max", () => {
+    it("should throw when cooldown_min is greater than cooldown_max", () => {
       expect(() =>
         loadFromEnv({
           DISCORD_TOKEN: VALID_TOKEN,
@@ -165,8 +171,11 @@ describe("loadConfig", () => {
   });
 
   describe("validation", () => {
-    test("rejects missing or placeholder token", () => {
+    it("should throw when DISCORD_TOKEN is missing", () => {
       expect(() => loadFromEnv({ CHANNEL_IDS: CHANNEL_A })).toThrow();
+    });
+
+    it("should throw when DISCORD_TOKEN is the placeholder value", () => {
       expect(() =>
         loadFromEnv({
           DISCORD_TOKEN: "PUT YOUR TOKEN HERE",
@@ -175,8 +184,11 @@ describe("loadConfig", () => {
       ).toThrow();
     });
 
-    test("rejects missing or invalid channel snowflakes", () => {
+    it("should throw when CHANNEL_IDS is missing", () => {
       expect(() => loadFromEnv({ DISCORD_TOKEN: VALID_TOKEN })).toThrow();
+    });
+
+    it("should throw when CHANNEL_IDS contains an invalid snowflake", () => {
       expect(() =>
         loadFromEnv({
           DISCORD_TOKEN: VALID_TOKEN,
@@ -185,7 +197,7 @@ describe("loadConfig", () => {
       ).toThrow();
     });
 
-    test("rejects invalid webhook URL and overly long customStatus", () => {
+    it("should throw when WEBHOOK_URL is not a valid URL", () => {
       expect(() =>
         loadFromEnv({
           DISCORD_TOKEN: VALID_TOKEN,
@@ -193,7 +205,9 @@ describe("loadConfig", () => {
           WEBHOOK_URL: "not-a-url",
         }),
       ).toThrow();
+    });
 
+    it("should throw when CUSTOM_STATUS exceeds 128 characters", () => {
       expect(() =>
         loadFromEnv({
           DISCORD_TOKEN: VALID_TOKEN,

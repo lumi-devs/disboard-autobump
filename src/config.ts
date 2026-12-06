@@ -53,21 +53,23 @@ export const appConfigSchema = z
       .transform((v): DiscordPresenceStatus => (v === "offline" ? "invisible" : v)),
     customStatus: z.string().trim().min(1).max(128).optional(),
   })
-  .superRefine((data, ctx) => {
-    if (
-      data.cooldownMinHours !== undefined &&
-      data.cooldownMaxHours !== undefined &&
-      data.cooldownMinHours > data.cooldownMaxHours
-    ) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["cooldownMinHours"],
-        message: "cooldown_min must be less than or equal to cooldown_max",
-      });
-    }
-  });
+  .refine(
+    (d) =>
+      d.cooldownMinHours === undefined ||
+      d.cooldownMaxHours === undefined ||
+      d.cooldownMinHours <= d.cooldownMaxHours,
+    {
+      path: ["cooldownMinHours"],
+      message: "cooldown_min must be less than or equal to cooldown_max",
+    },
+  );
 
 export type AppConfig = z.infer<typeof appConfigSchema>;
+
+export interface LoadConfigOptions {
+  configPath?: string;
+  env?: Record<string, string | undefined>;
+}
 
 function envString(value: string | undefined): string | undefined {
   return value?.trim() || undefined;
@@ -94,10 +96,10 @@ function resolveChannelIds(
   envValue: string | undefined,
   fileValue: z.infer<typeof fileSchema>["channel_ids"],
 ): string[] {
-  if (envString(envValue)) return splitCsv(envValue as string);
+  const fromEnv = envString(envValue);
+  if (fromEnv) return splitCsv(fromEnv);
   if (Array.isArray(fileValue)) return fileValue.map((v) => String(v).trim()).filter(Boolean);
-  if (fileValue !== undefined) return splitCsv(String(fileValue));
-  return [];
+  return fileValue !== undefined ? splitCsv(String(fileValue)) : [];
 }
 
 function resolveCooldowns(
@@ -105,43 +107,31 @@ function resolveCooldowns(
   file: z.infer<typeof fileSchema>,
 ) {
   const cooldownHours = envNumber(env.COOLDOWN, "COOLDOWN") ?? file.cooldown;
-  let cooldownMinHours = envNumber(env.COOLDOWN_MIN, "COOLDOWN_MIN") ?? file.cooldown_min;
-  let cooldownMaxHours = envNumber(env.COOLDOWN_MAX, "COOLDOWN_MAX") ?? file.cooldown_max;
+  const min = envNumber(env.COOLDOWN_MIN, "COOLDOWN_MIN") ?? file.cooldown_min;
+  const max = envNumber(env.COOLDOWN_MAX, "COOLDOWN_MAX") ?? file.cooldown_max;
 
-  if (
-    cooldownHours === undefined &&
-    cooldownMinHours === undefined &&
-    cooldownMaxHours === undefined
-  ) {
+  if (cooldownHours === undefined && min === undefined && max === undefined) {
     return { cooldownHours, cooldownMinHours: 2, cooldownMaxHours: 5 };
   }
 
-  cooldownMinHours ??= cooldownMaxHours;
-  cooldownMaxHours ??= cooldownMinHours;
-  return { cooldownHours, cooldownMinHours, cooldownMaxHours };
-}
-
-export interface LoadConfigOptions {
-  configPath?: string;
-  env?: Record<string, string | undefined>;
+  return {
+    cooldownHours,
+    cooldownMinHours: min ?? max,
+    cooldownMaxHours: max ?? min,
+  };
 }
 
 export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
   const env = options.env ?? process.env;
   const configPath = options.configPath ?? env.CONFIG_PATH ?? "config/config.json";
-
   const file = existsSync(configPath)
     ? fileSchema.parse(JSON.parse(readFileSync(configPath, "utf-8")))
     : {};
 
-  const { cooldownHours, cooldownMinHours, cooldownMaxHours } = resolveCooldowns(env, file);
-
   return appConfigSchema.parse({
     token: envString(env.DISCORD_TOKEN) ?? envString(file.token) ?? "",
     channelIds: resolveChannelIds(env.CHANNEL_IDS, file.channel_ids),
-    cooldownHours,
-    cooldownMinHours,
-    cooldownMaxHours,
+    ...resolveCooldowns(env, file),
     disboardBotId:
       envString(env.DISBOARD_BOT_ID) ?? envString(file.disboard_bot_id) ?? DEFAULT_DISBOARD_BOT_ID,
     webhookUrl: envString(env.WEBHOOK_URL) ?? envString(file.webhook_url),

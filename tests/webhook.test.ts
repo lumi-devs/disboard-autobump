@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, describe, expect, it, mock } from "bun:test";
 import { ComponentType, MessageFlags, SeparatorSpacingSize } from "discord-api-types/v10";
 import type { Logger } from "../src/logger";
 import { sendWebhookNotification, WEBHOOK_COLORS } from "../src/webhook";
@@ -25,7 +25,7 @@ afterEach(() => {
 });
 
 describe("sendWebhookNotification", () => {
-  test("does nothing when webhookUrl is undefined", async () => {
+  it("should do nothing when webhookUrl is undefined", async () => {
     const fetchSpy = mockFetch(async () => new Response(null, { status: 204 }));
     const logger = createTestLogger();
 
@@ -39,7 +39,7 @@ describe("sendWebhookNotification", () => {
     expect(logger.warn).not.toHaveBeenCalled();
   });
 
-  test("appends with_components=true while preserving existing query params", async () => {
+  it("should append with_components=true while preserving existing query params when posting", async () => {
     let capturedUrl = "";
     mockFetch(async (input) => {
       capturedUrl = String(input);
@@ -58,7 +58,7 @@ describe("sendWebhookNotification", () => {
     expect(parsed.searchParams.get("with_components")).toBe("true");
   });
 
-  test("formats a Components V2 Container without fields", async () => {
+  it("should format a Components V2 Container without divider when fields are omitted", async () => {
     let capturedInit: RequestInit | undefined;
     mockFetch(async (_input, init) => {
       capturedInit = init;
@@ -107,7 +107,7 @@ describe("sendWebhookNotification", () => {
     expect(String(container?.components[2]?.content)).toMatch(/^-# <t:\d+:R>$/);
   });
 
-  test("formats fields with a divider separator before field TextDisplays", async () => {
+  it("should include a divider separator before field TextDisplays when fields are provided", async () => {
     let capturedBody = "";
     mockFetch(async (_input, init) => {
       capturedBody = String(init?.body);
@@ -154,7 +154,7 @@ describe("sendWebhookNotification", () => {
     });
   });
 
-  test("logs a warning without throwing on non-OK HTTP response", async () => {
+  it("should log a warning without throwing when HTTP response is not OK", async () => {
     mockFetch(async () => new Response("rate limited", { status: 429 }));
     const logger = createTestLogger();
 
@@ -169,7 +169,7 @@ describe("sendWebhookNotification", () => {
     });
   });
 
-  test("logs a warning without throwing when fetch rejects", async () => {
+  it("should log a warning without throwing when fetch rejects", async () => {
     mockFetch(async () => {
       throw new Error("network down");
     });
