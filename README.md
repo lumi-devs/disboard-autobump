@@ -45,7 +45,7 @@ It reads your settings from environment variables or a local config file, connec
 
 Run directly using the published container image:
 
-~~~bash
+```bash
 docker run -d \
   --name disboard-autobump \
   --restart unless-stopped \
@@ -54,48 +54,48 @@ docker run -d \
   -e COOLDOWN_MIN=2 \
   -e COOLDOWN_MAX=5 \
   ghcr.io/lumi-devs/disboard-autobump:latest
-~~~
+```
 
 Or with Docker Compose:
 
-~~~bash
+```bash
 cp .env.example .env
 docker compose up -d
-~~~
+```
 
 ### Local Setup
 
 1. Clone the repository
 
-~~~bash
+```bash
 git clone https://github.com/lumi-devs/disboard-autobump.git
 cd disboard-autobump
-~~~
+```
 
 2. Install dependencies
 
-~~~bash
+```bash
 bun install
-~~~
+```
 
 3. Update configuration in [config/config.json](config/config.example.json) (or copy `.env.example` to `.env`)
 
-~~~json
+```json
 {
   "token": "PUT YOUR TOKEN HERE",
   "channel_id": "YOUR_CHANNEL_ID",
   "cooldown_min": 2,
   "cooldown_max": 5
 }
-~~~
+```
 
 ## Usage
 
 Start the app:
 
-~~~bash
+```bash
 bun run start
-~~~
+```
 
 Expected flow:
 
