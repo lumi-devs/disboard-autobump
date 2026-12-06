@@ -1,0 +1,12 @@
+services:
+  disboard-autobump:
+    image: ghcr.io/lumi-devs/disboard-autobump:latest
+    container_name: disboard-autobump
+    restart: unless-stopped
+    environment:
+      DISCORD_TOKEN: ${DISCORD_TOKEN}
+      CHANNEL_ID: ${CHANNEL_ID}
+      COOLDOWN_MIN: ${COOLDOWN_MIN:-2}
+      COOLDOWN_MAX: ${COOLDOWN_MAX:-5}
+      WEBHOOK_URL: ${WEBHOOK_URL:-}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
