@@ -36,7 +36,7 @@ It reads your settings from environment variables or a local config file, connec
 
 - Bun
 - TypeScript
-- discord.js-selfbot-v13
+- Discord Gateway v10 & REST API (`discord-api-types`)
 - Docker
 
 ## Installation

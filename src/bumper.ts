@@ -1,69 +1,46 @@
+import type { APIMessage } from "discord-api-types/v10";
 import type { AppConfig } from "./config";
+import { DiscordGatewayDisconnectedError, DiscordRateLimitError } from "./discord";
 import type { Logger } from "./logger";
 import { calculateCooldownMs, formatDuration } from "./scheduler";
 import { sendWebhookNotification, WEBHOOK_COLORS } from "./webhook";
 
-export interface SlashCapableChannel {
-  id: string;
-  name?: string;
-  sendSlash(target: string, commandName: string, ...args: unknown[]): Promise<unknown>;
-}
-
-export interface BumpClient {
-  channels: {
-    fetch(id: string): Promise<unknown>;
-  };
-}
-
-interface DiscordApiErrorLike {
-  httpStatus?: number;
-  status?: number;
-  retryAfter?: number;
-  retry_after?: number;
-  message?: string;
-}
-
-interface EmbedLike {
-  title?: string | null;
-  description?: string | null;
-}
-
-interface MessageLike {
-  content?: string | null;
-  embeds?: EmbedLike[];
+export interface BumpTransport {
+  isConnected(): boolean;
+  triggerBump(
+    channelId: string,
+    disboardBotId: string,
+  ): Promise<{ channelName?: string; reply: APIMessage | null }>;
 }
 
 const BASE_RETRY_MS = 15_000;
 const MAX_RETRY_MS = 15 * 60_000;
 const COOLDOWN_BUFFER_MS = 60_000;
 
-function isSlashCapableChannel(channel: unknown): channel is SlashCapableChannel {
-  return (
-    typeof channel === "object" &&
-    channel !== null &&
-    "id" in channel &&
-    "sendSlash" in channel &&
-    typeof (channel as SlashCapableChannel).sendSlash === "function"
-  );
+function stripDisboardPromo(text: string): string {
+  return text.split(/\n\s*\*\*Bump sooner with DISBOARD Pro\./i)[0]?.trim() ?? text.trim();
 }
 
-export function extractDisboardReply(response: unknown): string | null {
-  if (typeof response !== "object" || response === null) return null;
-  const msg = response as MessageLike;
+export function extractDisboardReply(message: APIMessage | null): string | null {
+  if (!message) return null;
   const parts: string[] = [];
 
-  if (typeof msg.content === "string" && msg.content.trim() !== "") {
-    parts.push(msg.content.trim());
+  if (typeof message.content === "string" && message.content.trim() !== "") {
+    parts.push(stripDisboardPromo(message.content));
   }
 
-  if (Array.isArray(msg.embeds)) {
-    for (const embed of msg.embeds) {
-      if (embed.title?.trim()) parts.push(embed.title.trim());
-      if (embed.description?.trim()) parts.push(embed.description.trim());
+  if (Array.isArray(message.embeds)) {
+    for (const embed of message.embeds) {
+      if (embed.description?.trim()) {
+        parts.push(stripDisboardPromo(embed.description));
+      } else if (embed.title?.trim()) {
+        parts.push(embed.title.trim());
+      }
     }
   }
 
-  return parts.length > 0 ? parts.join(" — ") : null;
+  const combined = parts.filter(Boolean).join(" — ");
+  return combined !== "" ? combined : null;
 }
 
 export function parseDisboardCooldownMinutes(replyText: string): number | null {
@@ -73,197 +50,208 @@ export function parseDisboardCooldownMinutes(replyText: string): number | null {
   return Number.isFinite(minutes) && minutes > 0 ? minutes : null;
 }
 
-function extractRateLimitMs(error: unknown): number | null {
-  if (typeof error !== "object" || error === null) return null;
-  const err = error as DiscordApiErrorLike;
-  const status = err.httpStatus ?? err.status;
-  if (status !== 429) return null;
-
-  const retryAfter = err.retryAfter ?? err.retry_after;
-  if (typeof retryAfter === "number" && Number.isFinite(retryAfter) && retryAfter > 0) {
-    // discord.js-selfbot-v13 may report retryAfter in ms or seconds depending on source
-    return retryAfter > 1000 ? retryAfter : Math.round(retryAfter * 1000);
-  }
-  return BASE_RETRY_MS;
+export interface ChannelBumpResult {
+  status: "success" | "cooldown" | "paused" | "error";
+  nextDelayMs?: number;
+  waitMinutes?: number;
+  reply?: string | null;
 }
 
-export interface RunOnceResult {
-  succeeded: number;
-  failed: number;
-  cooldownDelayMs?: number;
-  retryDelayMs?: number;
+interface ChannelState {
+  timer: ReturnType<typeof setTimeout> | null;
+  consecutiveFailures: number;
+  running: boolean;
 }
 
 export class BumpRunner {
-  private timer: ReturnType<typeof setTimeout> | null = null;
+  private readonly channels = new Map<string, ChannelState>();
   private stopped = false;
-  private consecutiveFailures = 0;
+  private paused = false;
 
   constructor(
-    private readonly client: BumpClient,
+    private readonly transport: BumpTransport,
     private readonly config: AppConfig,
     private readonly logger: Logger,
     private readonly rng: () => number = Math.random,
-  ) {}
+  ) {
+    for (const channelId of config.channelIds) {
+      this.channels.set(channelId, {
+        timer: null,
+        consecutiveFailures: 0,
+        running: false,
+      });
+    }
+  }
 
   start(): void {
     this.stopped = false;
-    this.logger.info("Starting autobump scheduler", {
+    this.paused = false;
+    this.logger.info("Starting per-channel autobump scheduler", {
       channels: this.config.channelIds,
       disboardBotId: this.config.disboardBotId,
     });
-    this.scheduleNext(0);
+    for (const channelId of this.config.channelIds) {
+      this.scheduleChannel(channelId, 0);
+    }
+  }
+
+  pause(): void {
+    if (this.paused || this.stopped) return;
+    this.paused = true;
+    for (const state of this.channels.values()) {
+      if (state.timer) {
+        clearTimeout(state.timer);
+        state.timer = null;
+      }
+    }
+    this.logger.warn("Paused bump timers while Discord Gateway is disconnected");
+  }
+
+  resume(): void {
+    if (!this.paused || this.stopped) return;
+    this.paused = false;
+    this.logger.info("Resuming per-channel bump timers after Gateway reconnect");
+    for (const channelId of this.config.channelIds) {
+      this.scheduleChannel(channelId, 2_000);
+    }
   }
 
   stop(): void {
     this.stopped = true;
-    if (this.timer) {
-      clearTimeout(this.timer);
-      this.timer = null;
+    this.paused = true;
+    for (const state of this.channels.values()) {
+      if (state.timer) {
+        clearTimeout(state.timer);
+        state.timer = null;
+      }
     }
     this.logger.info("Autobump scheduler stopped");
   }
 
-  private scheduleNext(delayMs: number): void {
-    if (this.stopped) return;
-    if (this.timer) {
-      clearTimeout(this.timer);
+  private scheduleChannel(channelId: string, delayMs: number): void {
+    if (this.stopped || this.paused) return;
+    const state = this.channels.get(channelId);
+    if (!state) return;
+
+    if (state.timer) {
+      clearTimeout(state.timer);
     }
-    this.timer = setTimeout(() => {
-      void this.tick();
+    state.timer = setTimeout(() => {
+      void this.tickChannel(channelId);
     }, delayMs);
   }
 
-  async runOnce(): Promise<RunOnceResult> {
-    let succeeded = 0;
-    let failed = 0;
-    let cooldownDelayMs: number | undefined;
-    let rateLimitMs: number | undefined;
+  async bumpChannel(channelId: string): Promise<ChannelBumpResult> {
+    const state = this.channels.get(channelId);
+    if (!state) {
+      return { status: "error", nextDelayMs: BASE_RETRY_MS };
+    }
 
-    for (const channelId of this.config.channelIds) {
-      if (this.stopped) break;
+    if (!this.transport.isConnected()) {
+      return { status: "paused" };
+    }
 
-      try {
-        const channel = await this.client.channels.fetch(channelId);
-        if (!isSlashCapableChannel(channel)) {
-          this.logger.error("Target channel is missing or does not support slash commands", {
-            channelId,
-          });
-          failed += 1;
-          continue;
-        }
+    try {
+      const { channelName, reply: rawReply } = await this.transport.triggerBump(
+        channelId,
+        this.config.disboardBotId,
+      );
+      const reply = extractDisboardReply(rawReply);
+      const waitMinutes = reply ? parseDisboardCooldownMinutes(reply) : null;
 
-        const response = await channel.sendSlash(this.config.disboardBotId, "bump");
-        const reply = extractDisboardReply(response);
-        const waitMinutes = reply ? parseDisboardCooldownMinutes(reply) : null;
-
-        if (waitMinutes !== null) {
-          const waitMs = waitMinutes * 60_000 + COOLDOWN_BUFFER_MS;
-          cooldownDelayMs = Math.max(cooldownDelayMs ?? 0, waitMs);
-          this.logger.warn("Disboard bump is on cooldown", {
-            channelId,
-            channelName: channel.name,
-            waitMinutes,
-            reply,
-          });
-
-          await sendWebhookNotification(
-            this.config.webhookUrl,
-            {
-              title: "Disboard Bump On Cooldown",
-              description: `Disboard reported a cooldown in <#${channelId}> (${waitMinutes}m remaining).`,
-              color: WEBHOOK_COLORS.INFO,
-              fields: reply ? [{ name: "Disboard Reply", value: reply.slice(0, 1024) }] : [],
-            },
-            this.logger,
-          );
-          continue;
-        }
-
-        succeeded += 1;
-        this.logger.info("Bump command sent successfully", {
+      if (waitMinutes !== null) {
+        state.consecutiveFailures = 0;
+        const nextDelayMs = waitMinutes * 60_000 + COOLDOWN_BUFFER_MS;
+        this.logger.warn("Disboard bump is on cooldown", {
           channelId,
-          channelName: channel.name,
-          ...(reply ? { reply } : {}),
+          channelName,
+          waitMinutes,
+          reply,
         });
 
         await sendWebhookNotification(
           this.config.webhookUrl,
           {
-            title: "Disboard Bump Sent",
-            description: `Triggered \`/bump\` in <#${channelId}>.`,
-            color: WEBHOOK_COLORS.SUCCESS,
-            fields: reply ? [{ name: "Disboard Reply", value: reply.slice(0, 1024) }] : [],
+            title: "Disboard Bump On Cooldown",
+            description: `Disboard reported a cooldown in <#${channelId}> (${waitMinutes}m remaining).`,
+            color: WEBHOOK_COLORS.INFO,
           },
           this.logger,
         );
-      } catch (error) {
-        failed += 1;
-        const rlMs = extractRateLimitMs(error);
-        if (rlMs !== null) {
-          rateLimitMs = Math.max(rateLimitMs ?? 0, rlMs);
-          this.logger.warn("Rate limited while sending /bump", {
-            channelId,
-            retryAfterMs: rlMs,
-          });
-        } else {
-          const message = error instanceof Error ? error.message : String(error);
-          this.logger.error("Error executing /bump command", {
-            channelId,
-            error: message,
-          });
-          await sendWebhookNotification(
-            this.config.webhookUrl,
-            {
-              title: "Disboard Bump Failed",
-              description: `Failed to trigger \`/bump\` in <#${channelId}>: ${message}`,
-              color: WEBHOOK_COLORS.ERROR,
-            },
-            this.logger,
-          );
-        }
-      }
-    }
 
-    return { succeeded, failed, cooldownDelayMs, retryDelayMs: rateLimitMs };
+        return { status: "cooldown", nextDelayMs, waitMinutes, reply };
+      }
+
+      state.consecutiveFailures = 0;
+      const nextDelayMs = calculateCooldownMs(this.config, this.rng);
+      this.logger.info("Bump command sent successfully", {
+        channelId,
+        channelName,
+        ...(reply ? { reply } : {}),
+      });
+
+      await sendWebhookNotification(
+        this.config.webhookUrl,
+        {
+          title: "Disboard Bump Sent",
+          description: `Triggered \`/bump\` in <#${channelId}>.`,
+          color: WEBHOOK_COLORS.SUCCESS,
+          fields: reply ? [{ name: "Disboard Reply", value: reply.slice(0, 1024) }] : [],
+        },
+        this.logger,
+      );
+
+      return { status: "success", nextDelayMs, reply };
+    } catch (error) {
+      if (error instanceof DiscordGatewayDisconnectedError) {
+        return { status: "paused" };
+      }
+
+      state.consecutiveFailures += 1;
+      const backoffMs =
+        error instanceof DiscordRateLimitError
+          ? error.retryAfterMs
+          : Math.min(BASE_RETRY_MS * 2 ** (state.consecutiveFailures - 1), MAX_RETRY_MS);
+
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.error("Error executing /bump command", {
+        channelId,
+        consecutiveFailures: state.consecutiveFailures,
+        error: message,
+      });
+
+      await sendWebhookNotification(
+        this.config.webhookUrl,
+        {
+          title: "Disboard Bump Failed",
+          description: `Failed to trigger \`/bump\` in <#${channelId}>: ${message}`,
+          color: WEBHOOK_COLORS.ERROR,
+        },
+        this.logger,
+      );
+
+      return { status: "error", nextDelayMs: backoffMs };
+    }
   }
 
-  private async tick(): Promise<void> {
-    if (this.stopped) return;
+  private async tickChannel(channelId: string): Promise<void> {
+    if (this.stopped || this.paused) return;
+    const state = this.channels.get(channelId);
+    if (!state || state.running) return;
 
-    const result = await this.runOnce();
-    if (this.stopped) return;
+    state.running = true;
+    try {
+      const result = await this.bumpChannel(channelId);
+      if (this.stopped || this.paused || result.status === "paused") return;
 
-    if (result.succeeded > 0) {
-      this.consecutiveFailures = 0;
-      const nextDelayMs = calculateCooldownMs(this.config, this.rng);
-      this.logger.info(`Next bump scheduled in ${formatDuration(nextDelayMs)}`, {
-        nextDelayMs,
+      const delayMs = result.nextDelayMs ?? BASE_RETRY_MS;
+      this.logger.info(`Next bump for channel ${channelId} in ${formatDuration(delayMs)}`, {
+        channelId,
+        nextDelayMs: delayMs,
       });
-      this.scheduleNext(nextDelayMs);
-      return;
+      this.scheduleChannel(channelId, delayMs);
+    } finally {
+      state.running = false;
     }
-
-    if (result.cooldownDelayMs !== undefined) {
-      this.consecutiveFailures = 0;
-      this.logger.info(
-        `Rescheduling after Disboard cooldown in ${formatDuration(result.cooldownDelayMs)}`,
-        {
-          nextDelayMs: result.cooldownDelayMs,
-        },
-      );
-      this.scheduleNext(result.cooldownDelayMs);
-      return;
-    }
-
-    this.consecutiveFailures += 1;
-    const backoffMs =
-      result.retryDelayMs ??
-      Math.min(BASE_RETRY_MS * 2 ** (this.consecutiveFailures - 1), MAX_RETRY_MS);
-    this.logger.warn(`All bump attempts failed; retrying in ${formatDuration(backoffMs)}`, {
-      consecutiveFailures: this.consecutiveFailures,
-      retryDelayMs: backoffMs,
-    });
-    this.scheduleNext(backoffMs);
   }
 }

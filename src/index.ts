@@ -1,44 +1,84 @@
-import { Client } from "discord.js-selfbot-v13";
 import { BumpRunner } from "./bumper";
 import { loadConfig } from "./config";
+import { RawDiscordClient } from "./discord";
 import { createLogger } from "./logger";
+import { sendWebhookNotification, WEBHOOK_COLORS } from "./webhook";
+
+function startHealthServer(port: number, isHealthy: () => boolean): ReturnType<typeof Bun.serve> {
+  return Bun.serve({
+    hostname: "127.0.0.1",
+    port,
+    fetch(req) {
+      const url = new URL(req.url);
+      if (url.pathname === "/health") {
+        const connected = isHealthy();
+        return Response.json(
+          { status: connected ? "ok" : "degraded", connected },
+          { status: connected ? 200 : 503 },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    },
+  });
+}
 
 function main(): void {
   const config = loadConfig();
   const logger = createLogger(config.logLevel);
+  const healthPort = Number(process.env.HEALTH_PORT ?? 3000);
 
-  const client = new Client();
-  const runner = new BumpRunner(client, config, logger);
+  let started = false;
+  let runner: BumpRunner | null = null;
+
+  const client = new RawDiscordClient(config.token, logger, {
+    onReady: (user) => {
+      logger.info(`Logged in as ${user.username} (${user.id})`);
+      if (!started) {
+        started = true;
+        runner?.start();
+      } else {
+        runner?.resume();
+      }
+    },
+    onResumed: () => {
+      runner?.resume();
+    },
+    onDisconnect: () => {
+      runner?.pause();
+    },
+    onFatalError: (code, reason) => {
+      runner?.stop();
+      void sendWebhookNotification(
+        config.webhookUrl,
+        {
+          title: "Autobump Stopped (Fatal Gateway Error)",
+          description: `Discord Gateway closed with code \`${code}\`: ${reason}`,
+          color: WEBHOOK_COLORS.ERROR,
+        },
+        logger,
+      ).finally(() => {
+        process.exit(1);
+      });
+    },
+  });
+
+  runner = new BumpRunner(client, config, logger);
+
+  const healthServer = startHealthServer(healthPort, () => client.isConnected());
+  logger.debug(`Healthcheck server listening on 127.0.0.1:${healthPort}/health`);
 
   const shutdown = (signal: string): void => {
     logger.info(`Received ${signal}, shutting down cleanly...`);
-    runner.stop();
+    runner?.stop();
     client.destroy();
+    void healthServer.stop(true);
     process.exit(0);
   };
 
   process.on("SIGINT", () => shutdown("SIGINT"));
   process.on("SIGTERM", () => shutdown("SIGTERM"));
 
-  client.once("ready", () => {
-    const tag = client.user?.tag ?? client.user?.username ?? "unknown";
-    const id = client.user?.id ?? "unknown";
-    logger.info(`Logged in as ${tag} (${id})`);
-    runner.start();
-  });
-
-  client.on("error", (error) => {
-    logger.error("Discord client error", {
-      error: error instanceof Error ? error.message : String(error),
-    });
-  });
-
-  client.login(config.token).catch((error) => {
-    logger.error("Failed to login to Discord", {
-      error: error instanceof Error ? error.message : String(error),
-    });
-    process.exit(1);
-  });
+  client.connect();
 }
 
 main();
