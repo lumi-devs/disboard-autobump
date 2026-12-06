@@ -57,6 +57,11 @@ export interface DiscordClientEvents {
   onFatalError?: (code: number, reason: string) => void;
 }
 
+interface ApplicationCommandIndexResponse {
+  applications?: Array<{ id: string; bot_id?: string }>;
+  application_commands?: Array<APIApplicationCommand & { name_default?: string }>;
+}
+
 export class RawDiscordClient {
   private ws: WebSocket | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
@@ -72,8 +77,12 @@ export class RawDiscordClient {
   private reconnectAttempts = 0;
 
   private readonly channelCache = new Map<string, APIChannel>();
-  private readonly commandCache = new Map<string, APIApplicationCommand>();
+  private readonly commandCache = new Map<
+    string,
+    { applicationId: string; command: APIApplicationCommand & { name_default?: string } }
+  >();
   private readonly messageWaiters = new Set<{
+    nonce: string;
     channelId: string;
     authorId: string;
     resolve: (msg: APIMessage) => void;
@@ -324,7 +333,10 @@ export class RawDiscordClient {
     if (payload.t === GatewayDispatchEvents.MessageCreate) {
       const msg = payload.d;
       for (const waiter of this.messageWaiters) {
-        if (msg.channel_id === waiter.channelId && msg.author.id === waiter.authorId) {
+        const matchesNonce = msg.nonce !== undefined && String(msg.nonce) === waiter.nonce;
+        const matchesChannelAuthor =
+          msg.channel_id === waiter.channelId && msg.author.id === waiter.authorId;
+        if (matchesNonce || matchesChannelAuthor) {
           this.messageWaiters.delete(waiter);
           waiter.resolve(msg);
         }
@@ -333,15 +345,18 @@ export class RawDiscordClient {
   }
 
   private async restRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const isFormData = init.body instanceof FormData;
+    const headers: Record<string, string> = {
+      Authorization: this.token,
+      "User-Agent":
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      ...(isFormData ? {} : { "Content-Type": "application/json" }),
+      ...(init.headers as Record<string, string> | undefined),
+    };
+
     const response = await fetch(`${DISCORD_API_BASE}${path}`, {
       ...init,
-      headers: {
-        Authorization: this.token,
-        "Content-Type": "application/json",
-        "User-Agent":
-          "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        ...init.headers,
-      },
+      headers,
     });
 
     if (response.status === 429) {
@@ -387,17 +402,28 @@ export class RawDiscordClient {
     return info;
   }
 
-  async findBumpCommand(channelId: string, disboardBotId: string): Promise<APIApplicationCommand> {
-    const cacheKey = `${channelId}:${disboardBotId}`;
+  async findBumpCommand(
+    channelId: string,
+    guildId: string | undefined,
+    disboardBotId: string,
+  ): Promise<{
+    applicationId: string;
+    command: APIApplicationCommand & { name_default?: string };
+  }> {
+    const cacheKey = `${guildId ?? channelId}:${disboardBotId}`;
     const cached = this.commandCache.get(cacheKey);
     if (cached) return cached;
 
-    const res = await this.restRequest<{ application_commands?: APIApplicationCommand[] }>(
-      `/channels/${channelId}/application-commands/search?type=${ApplicationCommandType.ChatInput}&query=bump`,
-    );
+    const indexPath = guildId
+      ? `/guilds/${guildId}/application-command-index`
+      : `/channels/${channelId}/application-command-index`;
+
+    const res = await this.restRequest<ApplicationCommandIndexResponse>(indexPath);
+    const app = res.applications?.find((a) => a.id === disboardBotId || a.bot_id === disboardBotId);
+    const applicationId = app?.id ?? disboardBotId;
 
     const cmd = res.application_commands?.find(
-      (c) => c.application_id === disboardBotId && c.name === "bump",
+      (c) => c.application_id === applicationId && (c.name === "bump" || c.name_default === "bump"),
     );
 
     if (!cmd) {
@@ -406,13 +432,19 @@ export class RawDiscordClient {
       );
     }
 
-    this.commandCache.set(cacheKey, cmd);
-    return cmd;
+    const entry = { applicationId, command: cmd };
+    this.commandCache.set(cacheKey, entry);
+    return entry;
   }
 
-  private waitForReply(channelId: string, authorId: string): Promise<APIMessage | null> {
+  private waitForReply(
+    nonce: string,
+    channelId: string,
+    authorId: string,
+  ): Promise<APIMessage | null> {
     return new Promise((resolve) => {
       const waiter = {
+        nonce,
         channelId,
         authorId,
         resolve: (msg: APIMessage) => {
@@ -438,29 +470,42 @@ export class RawDiscordClient {
     }
 
     const channel = await this.getChannel(channelId);
-    const command = await this.findBumpCommand(channelId, disboardBotId);
-    const replyPromise = this.waitForReply(channelId, disboardBotId);
-
     const guildId = "guild_id" in channel ? channel.guild_id : undefined;
     const channelName =
       "name" in channel && typeof channel.name === "string" ? channel.name : undefined;
 
+    const { applicationId, command } = await this.findBumpCommand(
+      channelId,
+      guildId,
+      disboardBotId,
+    );
+
+    const nonce = generateNonce();
+    const replyPromise = this.waitForReply(nonce, channelId, disboardBotId);
+
+    const payload = {
+      type: InteractionType.ApplicationCommand,
+      application_id: applicationId,
+      guild_id: guildId,
+      channel_id: channelId,
+      session_id: this.sessionId,
+      data: {
+        version: command.version,
+        id: command.id,
+        name: command.name_default || command.name,
+        type: command.type ?? ApplicationCommandType.ChatInput,
+        options: [],
+        attachments: [],
+      },
+      nonce,
+    };
+
+    const form = new FormData();
+    form.append("payload_json", JSON.stringify(payload));
+
     await this.restRequest<void>("/interactions", {
       method: "POST",
-      body: JSON.stringify({
-        type: InteractionType.ApplicationCommand,
-        application_id: disboardBotId,
-        guild_id: guildId,
-        channel_id: channelId,
-        session_id: this.sessionId,
-        data: {
-          version: command.version,
-          id: command.id,
-          name: "bump",
-          type: ApplicationCommandType.ChatInput,
-        },
-        nonce: generateNonce(),
-      }),
+      body: form,
     });
 
     const reply = await replyPromise;
