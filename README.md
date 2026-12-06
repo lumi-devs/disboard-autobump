@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://go.dev/"><img src="https://img.shields.io/badge/Go-1.24%2B-00ADD8?logo=go&logoColor=white" alt="Go" /></a>
+  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-1.85%2B-DEA584?logo=rust&logoColor=white" alt="Rust" /></a>
   <a href="https://github.com/lumi-devs/disboard-autobump/pkgs/container/disboard-autobump"><img src="https://img.shields.io/badge/Docker-GHCR-2496ED?logo=docker&logoColor=white" alt="Docker" /></a>
   <a href="https://github.com/lumi-devs/disboard-autobump"><img src="https://img.shields.io/badge/Status-Active-2EA043" alt="Status" /></a>
   <a href="https://github.com/lumi-devs/disboard-autobump/stargazers"><img src="https://img.shields.io/github/stars/lumi-devs/disboard-autobump?style=social" alt="Stars" /></a>
@@ -24,7 +24,7 @@ It reads your settings from environment variables or a local config file, connec
 
 ## Features
 
-- Lightweight static Go binary running on `scratch` (~5 MiB RAM)
+- Lightweight static Rust binary running on `scratch`
 - Automated `/bump` trigger with natural cooldown scheduling
 - Single or multi-channel targeting with independent per-channel timers
 - Persists active cooldowns across restarts and Gateway reconnects
@@ -35,7 +35,7 @@ It reads your settings from environment variables or a local config file, connec
 
 ## Tech Stack
 
-- Go
+- Rust (`tokio`, `tokio-tungstenite`, `reqwest`)
 - Discord Gateway v10 & REST API
 - Docker (`scratch` multi-arch image)
 
@@ -105,7 +105,7 @@ cd disboard-autobump
 Start the app:
 
 ```bash
-go run ./cmd/autobump
+cargo run --release
 ```
 
 Expected flow:

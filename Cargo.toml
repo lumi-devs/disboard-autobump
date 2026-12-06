@@ -1,0 +1,23 @@
+[package]
+name = "disboard-autobump"
+version = "3.0.0"
+edition = "2021"
+description = "Automated Disboard /bump scheduler written in Rust using Discord Gateway v10 & REST API."
+
+[dependencies]
+futures-util = "0.3"
+rand = "0.8"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt", "signal", "sync", "time"] }
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
+url = "2"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
