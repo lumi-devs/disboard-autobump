@@ -23,8 +23,19 @@ interface DiscordApiErrorLike {
   message?: string;
 }
 
+interface EmbedLike {
+  title?: string | null;
+  description?: string | null;
+}
+
+interface MessageLike {
+  content?: string | null;
+  embeds?: EmbedLike[];
+}
+
 const BASE_RETRY_MS = 15_000;
 const MAX_RETRY_MS = 15 * 60_000;
+const COOLDOWN_BUFFER_MS = 60_000;
 
 function isSlashCapableChannel(channel: unknown): channel is SlashCapableChannel {
   return (
@@ -34,6 +45,32 @@ function isSlashCapableChannel(channel: unknown): channel is SlashCapableChannel
     "sendSlash" in channel &&
     typeof (channel as SlashCapableChannel).sendSlash === "function"
   );
+}
+
+export function extractDisboardReply(response: unknown): string | null {
+  if (typeof response !== "object" || response === null) return null;
+  const msg = response as MessageLike;
+  const parts: string[] = [];
+
+  if (typeof msg.content === "string" && msg.content.trim() !== "") {
+    parts.push(msg.content.trim());
+  }
+
+  if (Array.isArray(msg.embeds)) {
+    for (const embed of msg.embeds) {
+      if (embed.title?.trim()) parts.push(embed.title.trim());
+      if (embed.description?.trim()) parts.push(embed.description.trim());
+    }
+  }
+
+  return parts.length > 0 ? parts.join(" — ") : null;
+}
+
+export function parseDisboardCooldownMinutes(replyText: string): number | null {
+  const match = replyText.match(/please wait another\s+(\d+)\s+minute/i);
+  if (!match?.[1]) return null;
+  const minutes = Number(match[1]);
+  return Number.isFinite(minutes) && minutes > 0 ? minutes : null;
 }
 
 function extractRateLimitMs(error: unknown): number | null {
@@ -48,6 +85,13 @@ function extractRateLimitMs(error: unknown): number | null {
     return retryAfter > 1000 ? retryAfter : Math.round(retryAfter * 1000);
   }
   return BASE_RETRY_MS;
+}
+
+export interface RunOnceResult {
+  succeeded: number;
+  failed: number;
+  cooldownDelayMs?: number;
+  retryDelayMs?: number;
 }
 
 export class BumpRunner {
@@ -90,9 +134,10 @@ export class BumpRunner {
     }, delayMs);
   }
 
-  async runOnce(): Promise<{ succeeded: number; failed: number; retryDelayMs?: number }> {
+  async runOnce(): Promise<RunOnceResult> {
     let succeeded = 0;
     let failed = 0;
+    let cooldownDelayMs: number | undefined;
     let rateLimitMs: number | undefined;
 
     for (const channelId of this.config.channelIds) {
@@ -108,11 +153,38 @@ export class BumpRunner {
           continue;
         }
 
-        await channel.sendSlash(this.config.disboardBotId, "bump");
+        const response = await channel.sendSlash(this.config.disboardBotId, "bump");
+        const reply = extractDisboardReply(response);
+        const waitMinutes = reply ? parseDisboardCooldownMinutes(reply) : null;
+
+        if (waitMinutes !== null) {
+          const waitMs = waitMinutes * 60_000 + COOLDOWN_BUFFER_MS;
+          cooldownDelayMs = Math.max(cooldownDelayMs ?? 0, waitMs);
+          this.logger.warn("Disboard bump is on cooldown", {
+            channelId,
+            channelName: channel.name,
+            waitMinutes,
+            reply,
+          });
+
+          await sendWebhookNotification(
+            this.config.webhookUrl,
+            {
+              title: "Disboard Bump On Cooldown",
+              description: `Disboard reported a cooldown in <#${channelId}> (${waitMinutes}m remaining).`,
+              color: WEBHOOK_COLORS.INFO,
+              fields: reply ? [{ name: "Disboard Reply", value: reply.slice(0, 1024) }] : [],
+            },
+            this.logger,
+          );
+          continue;
+        }
+
         succeeded += 1;
         this.logger.info("Bump command sent successfully", {
           channelId,
           channelName: channel.name,
+          ...(reply ? { reply } : {}),
         });
 
         await sendWebhookNotification(
@@ -121,6 +193,7 @@ export class BumpRunner {
             title: "Disboard Bump Sent",
             description: `Triggered \`/bump\` in <#${channelId}>.`,
             color: WEBHOOK_COLORS.SUCCESS,
+            fields: reply ? [{ name: "Disboard Reply", value: reply.slice(0, 1024) }] : [],
           },
           this.logger,
         );
@@ -152,7 +225,7 @@ export class BumpRunner {
       }
     }
 
-    return { succeeded, failed, retryDelayMs: rateLimitMs };
+    return { succeeded, failed, cooldownDelayMs, retryDelayMs: rateLimitMs };
   }
 
   private async tick(): Promise<void> {
@@ -168,6 +241,18 @@ export class BumpRunner {
         nextDelayMs,
       });
       this.scheduleNext(nextDelayMs);
+      return;
+    }
+
+    if (result.cooldownDelayMs !== undefined) {
+      this.consecutiveFailures = 0;
+      this.logger.info(
+        `Rescheduling after Disboard cooldown in ${formatDuration(result.cooldownDelayMs)}`,
+        {
+          nextDelayMs: result.cooldownDelayMs,
+        },
+      );
+      this.scheduleNext(result.cooldownDelayMs);
       return;
     }
 
