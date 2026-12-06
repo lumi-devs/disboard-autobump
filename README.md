@@ -26,11 +26,12 @@ It reads your settings from environment variables or a local config file, connec
 ## Features
 
 - Automated `/bump` trigger with natural cooldown scheduling
+- Single or multi-channel targeting with independent per-channel timers
+- Automatic Gateway reconnect/resume and Discord rate-limit handling
+- Configurable presence (`online`, `idle`, `dnd`, `invisible` / `offline`) and custom status
+- Optional Components V2 Discord webhook notifications
 - Supports environment variables, `.env`, or `config/config.json`
-- Single or multi-channel targeting
-- Rate-limit handling and automatic retries
-- Optional Discord webhook notifications for bump updates
-- Ready-to-run Docker image and Compose setup
+- Ready-to-run Docker image with built-in healthcheck
 
 ## Tech Stack
 
@@ -53,6 +54,7 @@ docker run -d \
   -e CHANNEL_ID="YOUR_CHANNEL_ID" \
   -e COOLDOWN_MIN=2 \
   -e COOLDOWN_MAX=5 \
+  -e STATUS=invisible \
   ghcr.io/lumi-devs/disboard-autobump:latest
 ```
 
@@ -85,9 +87,26 @@ bun install
   "token": "PUT YOUR TOKEN HERE",
   "channel_id": "YOUR_CHANNEL_ID",
   "cooldown_min": 2,
-  "cooldown_max": 5
+  "cooldown_max": 5,
+  "status": "invisible",
+  "custom_status": ""
 }
 ```
+
+### Environment Variables
+
+| Variable        | JSON Key        | Default     | Description                                                       |
+| --------------- | --------------- | ----------- | ----------------------------------------------------------------- |
+| `DISCORD_TOKEN` | `token`         | —           | Discord user token (required)                                     |
+| `CHANNEL_ID`    | `channel_id`    | —           | Target channel ID                                                 |
+| `CHANNEL_IDS`   | `channel_ids`   | —           | Comma-separated channel IDs (overrides `CHANNEL_ID`)              |
+| `COOLDOWN_MIN`  | `cooldown_min`  | `2`         | Minimum cooldown in hours                                         |
+| `COOLDOWN_MAX`  | `cooldown_max`  | `5`         | Maximum cooldown in hours                                         |
+| `COOLDOWN`      | `cooldown`      | —           | Fixed cooldown in hours (used if min/max are unset)               |
+| `STATUS`        | `status`        | `invisible` | Presence status (`online`, `idle`, `dnd`, `invisible`, `offline`) |
+| `CUSTOM_STATUS` | `custom_status` | —           | Optional custom status text                                       |
+| `WEBHOOK_URL`   | `webhook_url`   | —           | Discord webhook URL for status notifications                      |
+| `LOG_LEVEL`     | `log_level`     | `info`      | `debug`, `info`, `warn`, or `error`                               |
 
 ## Usage
 
