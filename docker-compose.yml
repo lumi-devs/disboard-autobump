@@ -5,7 +5,7 @@ services:
     restart: unless-stopped
     environment:
       DISCORD_TOKEN: ${DISCORD_TOKEN}
-      CHANNEL_ID: ${CHANNEL_ID}
+      CHANNEL_IDS: ${CHANNEL_IDS}
       COOLDOWN_MIN: ${COOLDOWN_MIN:-2}
       COOLDOWN_MAX: ${COOLDOWN_MAX:-5}
       WEBHOOK_URL: ${WEBHOOK_URL:-}

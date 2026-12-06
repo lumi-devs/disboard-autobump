@@ -16,8 +16,9 @@ export type DiscordPresenceStatus = "online" | "idle" | "dnd" | "invisible";
 const rawFileSchema = z
   .object({
     token: z.string().optional(),
-    channel_id: z.union([z.string(), z.number()]).optional(),
-    channel_ids: z.array(z.union([z.string(), z.number()])).optional(),
+    channel_ids: z
+      .union([z.string(), z.number(), z.array(z.union([z.string(), z.number()]))])
+      .optional(),
     cooldown: z.number().positive().optional(),
     cooldown_min: z.number().positive().optional(),
     cooldown_max: z.number().positive().optional(),
@@ -85,15 +86,15 @@ function parseChannelIds(
       .map((id) => id.trim())
       .filter(Boolean);
   }
-  if (env.CHANNEL_ID && env.CHANNEL_ID.trim() !== "") {
-    return [env.CHANNEL_ID.trim()];
+  const raw = fileConfig.channel_ids;
+  if (Array.isArray(raw)) {
+    return raw.map((id) => String(id).trim()).filter(Boolean);
   }
-  if (fileConfig.channel_ids && fileConfig.channel_ids.length > 0) {
-    return fileConfig.channel_ids.map((id) => String(id).trim()).filter(Boolean);
-  }
-  if (fileConfig.channel_id !== undefined) {
-    const id = String(fileConfig.channel_id).trim();
-    return id ? [id] : [];
+  if (raw !== undefined) {
+    return String(raw)
+      .split(",")
+      .map((id) => id.trim())
+      .filter(Boolean);
   }
   return [];
 }

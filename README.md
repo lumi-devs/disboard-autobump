@@ -51,7 +51,7 @@ docker run -d \
   --name disboard-autobump \
   --restart unless-stopped \
   -e DISCORD_TOKEN="PUT YOUR TOKEN HERE" \
-  -e CHANNEL_ID="YOUR_CHANNEL_ID" \
+  -e CHANNEL_IDS="YOUR_CHANNEL_ID" \
   -e COOLDOWN_MIN=2 \
   -e COOLDOWN_MAX=5 \
   -e STATUS=invisible \
@@ -85,7 +85,7 @@ bun install
 ```json
 {
   "token": "PUT YOUR TOKEN HERE",
-  "channel_id": "YOUR_CHANNEL_ID",
+  "channel_ids": ["YOUR_CHANNEL_ID"],
   "cooldown_min": 2,
   "cooldown_max": 5,
   "status": "invisible",
@@ -98,8 +98,7 @@ bun install
 | Variable        | JSON Key        | Default     | Description                                                       |
 | --------------- | --------------- | ----------- | ----------------------------------------------------------------- |
 | `DISCORD_TOKEN` | `token`         | —           | Discord user token (required)                                     |
-| `CHANNEL_ID`    | `channel_id`    | —           | Target channel ID                                                 |
-| `CHANNEL_IDS`   | `channel_ids`   | —           | Comma-separated channel IDs (overrides `CHANNEL_ID`)              |
+| `CHANNEL_IDS`   | `channel_ids`   | —           | Target channel ID(s), single or comma-separated                   |
 | `COOLDOWN_MIN`  | `cooldown_min`  | `2`         | Minimum cooldown in hours                                         |
 | `COOLDOWN_MAX`  | `cooldown_max`  | `5`         | Maximum cooldown in hours                                         |
 | `COOLDOWN`      | `cooldown`      | —           | Fixed cooldown in hours (used if min/max are unset)               |

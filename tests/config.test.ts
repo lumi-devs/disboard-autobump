@@ -27,7 +27,7 @@ describe("loadConfig", () => {
       configPath: "/nonexistent/config.json",
       env: {
         DISCORD_TOKEN: "valid.test.token",
-        CHANNEL_ID: "1267037237242232832",
+        CHANNEL_IDS: "1267037237242232832",
         COOLDOWN_MIN: "2",
         COOLDOWN_MAX: "4",
         LOG_LEVEL: "debug",
@@ -48,7 +48,7 @@ describe("loadConfig", () => {
       configPath: "/nonexistent/config.json",
       env: {
         DISCORD_TOKEN: "valid.test.token",
-        CHANNEL_ID: "1267037237242232832",
+        CHANNEL_IDS: "1267037237242232832",
         STATUS: "offline",
         CUSTOM_STATUS: "chilling",
       },
@@ -61,7 +61,7 @@ describe("loadConfig", () => {
   test("supports comma-separated CHANNEL_IDS and env overrides over config file", () => {
     const configPath = makeTempConfig({
       token: "file.token",
-      channel_id: "111111111111111111",
+      channel_ids: ["111111111111111111"],
       cooldown_min: 1,
       cooldown_max: 2,
     });
@@ -86,7 +86,7 @@ describe("loadConfig", () => {
         configPath: "/nonexistent/config.json",
         env: {
           DISCORD_TOKEN: "PUT YOUR TOKEN HERE",
-          CHANNEL_ID: "1267037237242232832",
+          CHANNEL_IDS: "1267037237242232832",
         },
       }),
     ).toThrow();
@@ -98,7 +98,7 @@ describe("loadConfig", () => {
         configPath: "/nonexistent/config.json",
         env: {
           DISCORD_TOKEN: "valid.test.token",
-          CHANNEL_ID: "not-a-snowflake",
+          CHANNEL_IDS: "not-a-snowflake",
         },
       }),
     ).toThrow();
@@ -110,7 +110,7 @@ describe("loadConfig", () => {
         configPath: "/nonexistent/config.json",
         env: {
           DISCORD_TOKEN: "valid.test.token",
-          CHANNEL_ID: "1267037237242232832",
+          CHANNEL_IDS: "1267037237242232832",
           COOLDOWN_MIN: "5",
           COOLDOWN_MAX: "2",
         },
