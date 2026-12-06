@@ -183,7 +183,7 @@ export class DiscordGateway {
       status,
       since: 0,
       activities,
-      afk: status === "idle" || status === "invisible",
+      afk: status === "idle",
     };
   }
 
