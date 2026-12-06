@@ -8,26 +8,20 @@ on:
 
 jobs:
   check:
-    name: Lint, Typecheck & Test
+    name: Vet & Test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-go@v5
         with:
-          bun-version: latest
+          go-version: "1.24"
 
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
-
-      - name: Lint & Format Check (Biome)
-        run: bun run lint
-
-      - name: Typecheck (tsc)
-        run: bun run typecheck
+      - name: Go Vet
+        run: go vet ./...
 
       - name: Run unit tests
-        run: bun test
+        run: go test -race ./...
 
   docker-build:
     name: Docker Build Check

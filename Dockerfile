@@ -1,21 +1,27 @@
-FROM docker.io/oven/bun:1-alpine AS deps
-WORKDIR /app
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.24-alpine AS builder
+WORKDIR /src
 
-COPY package.json bun.lock ./
-RUN bun install --frozen-lockfile --production
+RUN apk add --no-cache ca-certificates && mkdir -m 1777 /tmp_root
 
-FROM docker.io/oven/bun:1-alpine AS runner
-WORKDIR /app
+COPY go.mod go.sum ./
+RUN go mod download
 
-ENV NODE_ENV=production
+COPY cmd ./cmd
+COPY internal ./internal
 
-COPY --from=deps /app/node_modules ./node_modules
-COPY package.json ./
-COPY src ./src
+ARG TARGETOS TARGETARCH
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} \
+    go build -trimpath -ldflags="-s -w" -o /autobump ./cmd/autobump
 
-USER bun
+FROM scratch
+
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+COPY --from=builder --chown=65532:65532 /tmp_root /tmp
+COPY --from=builder /autobump /autobump
+
+USER 65532:65532
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-  CMD bun -e "fetch('http://127.0.0.1:' + (process.env.HEALTH_PORT || 3000) + '/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+  CMD ["/autobump", "-healthcheck"]
 
-CMD ["bun", "run", "src/index.ts"]
+ENTRYPOINT ["/autobump"]

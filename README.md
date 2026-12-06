@@ -10,8 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://bun.sh/"><img src="https://img.shields.io/badge/Bun-1.x-111111?logo=bun&logoColor=white" alt="Bun" /></a>
-  <a href="https://www.typescriptlang.org/"><img src="https://img.shields.io/badge/TypeScript-5.x-3178C6?logo=typescript&logoColor=white" alt="TypeScript" /></a>
+  <a href="https://go.dev/"><img src="https://img.shields.io/badge/Go-1.24%2B-00ADD8?logo=go&logoColor=white" alt="Go" /></a>
   <a href="https://github.com/lumi-devs/disboard-autobump/pkgs/container/disboard-autobump"><img src="https://img.shields.io/badge/Docker-GHCR-2496ED?logo=docker&logoColor=white" alt="Docker" /></a>
   <a href="https://github.com/lumi-devs/disboard-autobump"><img src="https://img.shields.io/badge/Status-Active-2EA043" alt="Status" /></a>
   <a href="https://github.com/lumi-devs/disboard-autobump/stargazers"><img src="https://img.shields.io/github/stars/lumi-devs/disboard-autobump?style=social" alt="Stars" /></a>
@@ -25,20 +24,20 @@ It reads your settings from environment variables or a local config file, connec
 
 ## Features
 
+- Lightweight static Go binary running on `scratch` (~5 MiB RAM)
 - Automated `/bump` trigger with natural cooldown scheduling
 - Single or multi-channel targeting with independent per-channel timers
+- Persists active cooldowns across restarts and Gateway reconnects
 - Automatic Gateway reconnect/resume and Discord rate-limit handling
 - Configurable presence (`online`, `idle`, `dnd`, `invisible` / `offline`) and custom status
 - Optional Components V2 Discord webhook notifications
-- Supports environment variables, `.env`, or `config/config.json`
-- Ready-to-run Docker image with built-in healthcheck
+- Built-in Docker healthcheck
 
 ## Tech Stack
 
-- Bun
-- TypeScript
-- Discord Gateway v10 & REST API (`discord-api-types`)
-- Docker
+- Go
+- Discord Gateway v10 & REST API
+- Docker (`scratch` multi-arch image)
 
 ## Installation
 
@@ -74,13 +73,7 @@ git clone https://github.com/lumi-devs/disboard-autobump.git
 cd disboard-autobump
 ```
 
-2. Install dependencies
-
-```bash
-bun install
-```
-
-3. Update configuration in [config/config.json](config/config.example.json) (or copy `.env.example` to `.env`)
+2. Update configuration in [config/config.json](config/config.example.json) (or copy `.env.example` to `.env`)
 
 ```json
 {
@@ -95,24 +88,24 @@ bun install
 
 ### Environment Variables
 
-| Variable        | JSON Key        | Default     | Description                                                       |
-| --------------- | --------------- | ----------- | ----------------------------------------------------------------- |
-| `DISCORD_TOKEN` | `token`         | —           | Discord user token (required)                                     |
-| `CHANNEL_IDS`   | `channel_ids`   | —           | Target channel ID(s), single or comma-separated                   |
-| `COOLDOWN_MIN`  | `cooldown_min`  | `2`         | Minimum cooldown in hours                                         |
-| `COOLDOWN_MAX`  | `cooldown_max`  | `5`         | Maximum cooldown in hours                                         |
-| `COOLDOWN`      | `cooldown`      | —           | Fixed cooldown in hours (used if min/max are unset)               |
-| `STATUS`        | `status`        | `invisible` | Presence status (`online`, `idle`, `dnd`, `invisible`, `offline`) |
-| `CUSTOM_STATUS` | `custom_status` | —           | Optional custom status text                                       |
-| `WEBHOOK_URL`   | `webhook_url`   | —           | Discord webhook URL for status notifications                      |
-| `LOG_LEVEL`     | `log_level`     | `info`      | `debug`, `info`, `warn`, or `error`                               |
+| Variable | JSON Key | Default | Description |
+| --- | --- | --- | --- |
+| `DISCORD_TOKEN` | `token` | — | Discord user token (required) |
+| `CHANNEL_IDS` | `channel_ids` | — | Target channel ID(s), single or comma-separated |
+| `COOLDOWN_MIN` | `cooldown_min` | `2` | Minimum cooldown in hours |
+| `COOLDOWN_MAX` | `cooldown_max` | `5` | Maximum cooldown in hours |
+| `COOLDOWN` | `cooldown` | — | Fixed cooldown in hours (used if min/max are unset) |
+| `STATUS` | `status` | `invisible` | Presence status (`online`, `idle`, `dnd`, `invisible`, `offline`) |
+| `CUSTOM_STATUS` | `custom_status` | — | Optional custom status text |
+| `WEBHOOK_URL` | `webhook_url` | — | Discord webhook URL for status notifications |
+| `LOG_LEVEL` | `log_level` | `info` | `debug`, `info`, `warn`, or `error` |
 
 ## Usage
 
 Start the app:
 
 ```bash
-bun run start
+go run ./cmd/autobump
 ```
 
 Expected flow:
