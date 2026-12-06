@@ -5,12 +5,12 @@
     "": {
       "name": "disboard-autobump",
       "dependencies": {
+        "discord-api-types": "^0.38.62",
         "zod": "^3.24.2",
       },
       "devDependencies": {
         "@biomejs/biome": "2.6.10",
         "@types/bun": "^1.2.0",
-        "discord-api-types": "^0.38.62",
         "typescript": "^5.7.3",
       },
     },
