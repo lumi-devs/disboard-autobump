@@ -37,7 +37,10 @@ struct FileConfig {
 }
 
 impl Config {
-    pub fn load(config_path: Option<&str>, getenv: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
+    pub fn load(
+        config_path: Option<&str>,
+        getenv: impl Fn(&str) -> Option<String>,
+    ) -> Result<Self, String> {
         let path = config_path
             .map(String::from)
             .or_else(|| non_empty(getenv("CONFIG_PATH")))
@@ -62,7 +65,8 @@ impl Config {
 
         let webhook_url = non_empty(getenv("WEBHOOK_URL")).or_else(|| non_empty(file.webhook_url));
         if let Some(ref u) = webhook_url {
-            let parsed = Url::parse(u).map_err(|_| "WEBHOOK_URL must be a valid URL".to_string())?;
+            let parsed =
+                Url::parse(u).map_err(|_| "WEBHOOK_URL must be a valid URL".to_string())?;
             if parsed.scheme() != "http" && parsed.scheme() != "https" {
                 return Err("WEBHOOK_URL must use http or https".into());
             }
@@ -74,7 +78,8 @@ impl Config {
                 .unwrap_or_else(|| "invisible".into()),
         )?;
 
-        let custom_status = non_empty(getenv("CUSTOM_STATUS")).or_else(|| non_empty(file.custom_status));
+        let custom_status =
+            non_empty(getenv("CUSTOM_STATUS")).or_else(|| non_empty(file.custom_status));
         if let Some(ref cs) = custom_status {
             if cs.chars().count() > 128 {
                 return Err("CUSTOM_STATUS must be at most 128 characters".into());
@@ -97,8 +102,10 @@ impl Config {
                 .to_lowercase(),
             status,
             custom_status,
-            state_file: non_empty(getenv("STATE_FILE")).unwrap_or_else(|| "/tmp/autobump-state.json".into()),
-            health_file: non_empty(getenv("HEALTH_FILE")).unwrap_or_else(|| "/tmp/autobump-healthy".into()),
+            state_file: non_empty(getenv("STATE_FILE"))
+                .unwrap_or_else(|| "/tmp/autobump-state.json".into()),
+            health_file: non_empty(getenv("HEALTH_FILE"))
+                .unwrap_or_else(|| "/tmp/autobump-healthy".into()),
         })
     }
 }
@@ -108,7 +115,10 @@ fn non_empty(val: Option<String>) -> Option<String> {
 }
 
 fn split_csv(s: &str) -> Vec<String> {
-    s.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect()
+    s.split(',')
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+        .collect()
 }
 
 fn resolve_channel_ids(
@@ -171,7 +181,11 @@ fn resolve_cooldowns(
     Ok((min_h, max_h, fixed))
 }
 
-fn env_or_file_f64(env_val: Option<String>, file_val: Option<f64>, name: &str) -> Result<f64, String> {
+fn env_or_file_f64(
+    env_val: Option<String>,
+    file_val: Option<f64>,
+    name: &str,
+) -> Result<f64, String> {
     if let Some(s) = non_empty(env_val) {
         let v: f64 = s
             .parse()
@@ -215,7 +229,10 @@ mod tests {
     fn loads_defaults_from_env() {
         let cfg = Config::load(
             Some("/nonexistent/config.json"),
-            env_map(&[("DISCORD_TOKEN", "valid.tok"), ("CHANNEL_IDS", "1267037237242232832")]),
+            env_map(&[
+                ("DISCORD_TOKEN", "valid.tok"),
+                ("CHANNEL_IDS", "1267037237242232832"),
+            ]),
         )
         .unwrap();
         assert_eq!(cfg.status, "invisible");
@@ -242,32 +259,33 @@ mod tests {
 
     #[test]
     fn rejects_invalid_configs() {
-        assert!(Config::load(Some("/nonexistent"), env_map(&[("CHANNEL_IDS", "1267037237242232832")])).is_err());
-        assert!(
-            Config::load(
-                Some("/nonexistent"),
-                env_map(&[("DISCORD_TOKEN", "PUT YOUR TOKEN HERE"), ("CHANNEL_IDS", "1267037237242232832")])
-            )
-            .is_err()
-        );
-        assert!(
-            Config::load(
-                Some("/nonexistent"),
-                env_map(&[("DISCORD_TOKEN", "tok"), ("CHANNEL_IDS", "bad")])
-            )
-            .is_err()
-        );
-        assert!(
-            Config::load(
-                Some("/nonexistent"),
-                env_map(&[
-                    ("DISCORD_TOKEN", "tok"),
-                    ("CHANNEL_IDS", "1267037237242232832"),
-                    ("COOLDOWN_MIN", "5"),
-                    ("COOLDOWN_MAX", "2")
-                ])
-            )
-            .is_err()
-        );
+        assert!(Config::load(
+            Some("/nonexistent"),
+            env_map(&[("CHANNEL_IDS", "1267037237242232832")])
+        )
+        .is_err());
+        assert!(Config::load(
+            Some("/nonexistent"),
+            env_map(&[
+                ("DISCORD_TOKEN", "PUT YOUR TOKEN HERE"),
+                ("CHANNEL_IDS", "1267037237242232832")
+            ])
+        )
+        .is_err());
+        assert!(Config::load(
+            Some("/nonexistent"),
+            env_map(&[("DISCORD_TOKEN", "tok"), ("CHANNEL_IDS", "bad")])
+        )
+        .is_err());
+        assert!(Config::load(
+            Some("/nonexistent"),
+            env_map(&[
+                ("DISCORD_TOKEN", "tok"),
+                ("CHANNEL_IDS", "1267037237242232832"),
+                ("COOLDOWN_MIN", "5"),
+                ("COOLDOWN_MAX", "2")
+            ])
+        )
+        .is_err());
     }
 }

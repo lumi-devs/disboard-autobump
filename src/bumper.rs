@@ -73,7 +73,10 @@ impl BumpRunner {
             *st = RunnerStatus::Running;
         }
 
-        println!("[INFO] starting per-channel autobump scheduler channels={:?}", self.cfg.channel_ids);
+        println!(
+            "[INFO] starting per-channel autobump scheduler channels={:?}",
+            self.cfg.channel_ids
+        );
 
         for channel_id in &self.cfg.channel_ids {
             let runner = Arc::clone(self);
@@ -117,7 +120,14 @@ impl BumpRunner {
     }
 
     async fn channel_loop(self: Arc<Self>, channel_id: String) {
-        let notify = self.slots.lock().unwrap().get(&channel_id).unwrap().notify.clone();
+        let notify = self
+            .slots
+            .lock()
+            .unwrap()
+            .get(&channel_id)
+            .unwrap()
+            .notify
+            .clone();
 
         let mut next_delay = if let Some(saved_ms) = self.store.get_next_bump_ms(&channel_id) {
             let now = now_epoch_ms();
@@ -185,7 +195,11 @@ impl BumpRunner {
             return BumpOutcome::Paused;
         }
 
-        match self.client.trigger_bump(channel_id, &self.cfg.disboard_bot_id).await {
+        match self
+            .client
+            .trigger_bump(channel_id, &self.cfg.disboard_bot_id)
+            .await
+        {
             Ok((channel_name, msg)) => {
                 if let Some(slot) = self.slots.lock().unwrap().get_mut(channel_id) {
                     slot.failures = 0;
@@ -324,7 +338,10 @@ mod tests {
             author: DiscordAuthor { id: "302050872383242240".into() },
         };
         let reply = extract_disboard_reply(Some(&msg));
-        assert_eq!(reply, "Please wait another 96 minutes until the server can be bumped");
+        assert_eq!(
+            reply,
+            "Please wait another 96 minutes until the server can be bumped"
+        );
         assert_eq!(parse_cooldown_minutes(&reply), Some(96));
     }
 }

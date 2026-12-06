@@ -23,7 +23,12 @@ impl StateStore {
     }
 
     pub fn get_next_bump_ms(&self, channel_id: &str) -> Option<u64> {
-        self.data.lock().ok()?.get(channel_id).copied().filter(|&ms| ms > 0)
+        self.data
+            .lock()
+            .ok()?
+            .get(channel_id)
+            .copied()
+            .filter(|&ms| ms > 0)
     }
 
     pub fn set_next_bump_ms(&self, channel_id: &str, epoch_ms: u64) {

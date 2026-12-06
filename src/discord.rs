@@ -72,7 +72,9 @@ impl std::fmt::Display for BumpError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Disconnected => write!(f, "discord gateway is not connected"),
-            Self::RateLimited(d) => write!(f, "discord rate limited (retry after {}s)", d.as_secs()),
+            Self::RateLimited(d) => {
+                write!(f, "discord rate limited (retry after {}s)", d.as_secs())
+            }
             Self::Other(s) => write!(f, "{s}"),
         }
     }
@@ -193,7 +195,11 @@ impl DiscordClient {
         })
     }
 
-    pub async fn run(&self, event_tx: mpsc::UnboundedSender<GatewayEvent>, mut shutdown: watch::Receiver<bool>) {
+    pub async fn run(
+        &self,
+        event_tx: mpsc::UnboundedSender<GatewayEvent>,
+        mut shutdown: watch::Receiver<bool>,
+    ) {
         let mut attempt: u32 = 0;
 
         loop {
@@ -205,7 +211,9 @@ impl DiscordClient {
                 let s = self.state.lock().unwrap();
                 let can_resume = s.session_id.is_some() && s.seq.is_some();
                 let target = if can_resume {
-                    s.resume_url.clone().unwrap_or_else(|| DEFAULT_GW.to_string())
+                    s.resume_url
+                        .clone()
+                        .unwrap_or_else(|| DEFAULT_GW.to_string())
                 } else {
                     DEFAULT_GW.to_string()
                 };
@@ -217,12 +225,17 @@ impl DiscordClient {
                 (full_url, can_resume)
             };
 
-            match self.run_session(&url, is_resume, &event_tx, &mut shutdown).await {
+            match self
+                .run_session(&url, is_resume, &event_tx, &mut shutdown)
+                .await
+            {
                 SessionExit::Shutdown | SessionExit::Fatal => return,
                 SessionExit::Reconnect => {
                     attempt = attempt.saturating_add(1);
                     let secs = (1u64 << attempt.saturating_sub(1).min(6)).min(60);
-                    println!("[INFO] reconnecting to Discord Gateway in {secs}s (attempt={attempt})");
+                    println!(
+                        "[INFO] reconnecting to Discord Gateway in {secs}s (attempt={attempt})"
+                    );
                     tokio::select! {
                         _ = tokio::time::sleep(Duration::from_secs(secs)) => {}
                         _ = shutdown.changed() => return,
@@ -249,7 +262,7 @@ impl DiscordClient {
 
         let writer = tokio::spawn(async move {
             while let Some(msg) = out_rx.recv().await {
-                if write.send(WsMessage::Text(msg.into())).await.is_err() {
+                if write.send(WsMessage::Text(msg)).await.is_err() {
                     break;
                 }
             }
@@ -468,7 +481,9 @@ impl DiscordClient {
         };
 
         let ch = self.get_channel(channel_id).await?;
-        let entry = self.find_bump_command(channel_id, &ch.guild_id, bot_id).await?;
+        let entry = self
+            .find_bump_command(channel_id, &ch.guild_id, bot_id)
+            .await?;
 
         let nonce = generate_nonce();
         let (tx, rx) = oneshot::channel();
@@ -495,7 +510,10 @@ impl DiscordClient {
             return Err(err);
         }
 
-        let reply = tokio::time::timeout(REPLY_TIMEOUT, rx).await.ok().and_then(|r| r.ok());
+        let reply = tokio::time::timeout(REPLY_TIMEOUT, rx)
+            .await
+            .ok()
+            .and_then(|r| r.ok());
         self.remove_waiter(waiter_id);
         Ok((ch.name, reply))
     }
@@ -506,7 +524,14 @@ impl DiscordClient {
     }
 
     async fn get_channel(&self, channel_id: &str) -> Result<ChannelInfo, BumpError> {
-        if let Some(cached) = self.state.lock().unwrap().channel_cache.get(channel_id).cloned() {
+        if let Some(cached) = self
+            .state
+            .lock()
+            .unwrap()
+            .channel_cache
+            .get(channel_id)
+            .cloned()
+        {
             return Ok(cached);
         }
         let info: ChannelInfo = self.rest_get(&format!("/channels/{channel_id}")).await?;
@@ -552,11 +577,17 @@ impl DiscordClient {
             .into_iter()
             .find(|c| c.application_id == app_id && (c.name == "bump" || c.name_default == "bump"))
             .ok_or_else(|| {
-                BumpError::Other(format!("'/bump' command for bot {bot_id} not found in {channel_id}"))
+                BumpError::Other(format!(
+                    "'/bump' command for bot {bot_id} not found in {channel_id}"
+                ))
             })?;
 
         let entry = CachedCommand { app_id, cmd };
-        self.state.lock().unwrap().cmd_cache.insert(key, entry.clone());
+        self.state
+            .lock()
+            .unwrap()
+            .cmd_cache
+            .insert(key, entry.clone());
         Ok(entry)
     }
 
@@ -586,7 +617,11 @@ impl DiscordClient {
         } else {
             &entry.cmd.name_default
         };
-        let cmd_type = if entry.cmd.cmd_type == 0 { 1 } else { entry.cmd.cmd_type };
+        let cmd_type = if entry.cmd.cmd_type == 0 {
+            1
+        } else {
+            entry.cmd.cmd_type
+        };
 
         let payload = json!({
             "type": 2,
@@ -623,7 +658,9 @@ impl DiscordClient {
         }
         if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();
-            return Err(BumpError::Other(format!("discord REST {status} on /interactions: {body}")));
+            return Err(BumpError::Other(format!(
+                "discord REST {status} on /interactions: {body}"
+            )));
         }
         Ok(())
     }
@@ -638,9 +675,13 @@ impl DiscordClient {
         }
         if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();
-            return Err(BumpError::Other(format!("discord REST {status} on {path}: {body}")));
+            return Err(BumpError::Other(format!(
+                "discord REST {status} on {path}: {body}"
+            )));
         }
-        resp.json::<T>().await.map_err(|e| BumpError::Other(e.to_string()))
+        resp.json::<T>()
+            .await
+            .map_err(|e| BumpError::Other(e.to_string()))
     }
 
     async fn parse_rate_limit(resp: reqwest::Response) -> BumpError {
@@ -656,7 +697,10 @@ impl DiscordClient {
             .ok()
             .and_then(|v| v["retry_after"].as_f64());
 
-        let secs = body_retry.or(header_retry).filter(|&v| v > 0.0).unwrap_or(15.0);
+        let secs = body_retry
+            .or(header_retry)
+            .filter(|&v| v > 0.0)
+            .unwrap_or(15.0);
         BumpError::RateLimited(Duration::from_secs_f64(secs))
     }
 }

@@ -66,7 +66,10 @@ mod tests {
         let max_d = calculate_cooldown(2.0, 5.0, 0.0, &mut || 1.0);
         assert_eq!(min_d, Duration::from_secs(7200));
         assert_eq!(max_d, Duration::from_secs(18000));
-        assert_eq!(calculate_cooldown(0.0, 0.0, 2.5, &mut || 0.5), Duration::from_secs(9000));
+        assert_eq!(
+            calculate_cooldown(0.0, 0.0, 2.5, &mut || 0.5),
+            Duration::from_secs(9000)
+        );
         assert_eq!(format_duration(Duration::from_secs(7325)), "2h 2m 5s");
         assert_eq!(format_duration(Duration::ZERO), "0s");
     }
