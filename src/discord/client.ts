@@ -2,7 +2,11 @@ import type { APIMessage } from "discord-api-types/v10";
 import type { Logger } from "../logger";
 import { DiscordGateway } from "./gateway";
 import { DiscordRest } from "./rest";
-import { type DiscordClientEvents, DiscordGatewayDisconnectedError } from "./types";
+import {
+  type DiscordClientEvents,
+  DiscordGatewayDisconnectedError,
+  type PresenceConfig,
+} from "./types";
 
 const DISCORD_EPOCH = 1420070400000n;
 const REPLY_TIMEOUT_MS = 12_000;
@@ -25,7 +29,11 @@ export class RawDiscordClient {
   private readonly rest: DiscordRest;
   private readonly waiters = new Set<MessageWaiter>();
 
-  constructor(token: string, logger: Logger, events: DiscordClientEvents = {}) {
+  constructor(
+    token: string,
+    logger: Logger,
+    events: DiscordClientEvents & { presence?: PresenceConfig } = {},
+  ) {
     this.rest = new DiscordRest(token);
     this.gateway = new DiscordGateway(token, logger, {
       ...events,
@@ -39,6 +47,10 @@ export class RawDiscordClient {
 
   connect(): void {
     this.gateway.connect();
+  }
+
+  updatePresence(): void {
+    this.gateway.updatePresence();
   }
 
   destroy(): void {

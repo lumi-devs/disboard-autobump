@@ -1,13 +1,15 @@
 import {
+  ActivityType,
   type APIMessage,
   GatewayCloseCodes,
   GatewayDispatchEvents,
   GatewayOpcodes,
   type GatewayReceivePayload,
   type GatewaySendPayload,
+  type PresenceUpdateStatus,
 } from "discord-api-types/v10";
 import type { Logger } from "../logger";
-import type { DiscordClientEvents } from "./types";
+import type { DiscordClientEvents, PresenceConfig } from "./types";
 
 const DEFAULT_GATEWAY_URL = "wss://gateway.discord.gg/?v=10&encoding=json";
 const MAX_RECONNECT_DELAY_MS = 60_000;
@@ -21,6 +23,7 @@ const FATAL_CLOSE_CODES = new Set<number>([
 ]);
 
 export interface GatewayHandlers extends DiscordClientEvents {
+  presence?: PresenceConfig;
   onMessageCreate?: (message: APIMessage) => void;
 }
 
@@ -169,6 +172,28 @@ export class DiscordGateway {
     }, jitter);
   }
 
+  private buildPresence() {
+    const status = (this.handlers.presence?.status ?? "invisible") as PresenceUpdateStatus;
+    const customStatus = this.handlers.presence?.customStatus;
+    const activities = customStatus
+      ? [{ name: "Custom Status", type: ActivityType.Custom, state: customStatus }]
+      : [];
+
+    return {
+      status,
+      since: 0,
+      activities,
+      afk: status === "idle" || status === "invisible",
+    };
+  }
+
+  updatePresence(): void {
+    this.send({
+      op: GatewayOpcodes.PresenceUpdate,
+      d: this.buildPresence(),
+    });
+  }
+
   private sendIdentify(): void {
     // Matches discord.py-self user Identify shape (omits bot-only `intents`)
     this.send({
@@ -181,12 +206,7 @@ export class DiscordGateway {
           browser: "Chrome",
           device: "",
         },
-        presence: {
-          status: "unknown",
-          since: 0,
-          activities: [],
-          afk: false,
-        },
+        presence: this.buildPresence(),
         compress: false,
         client_state: { guild_versions: {} },
       } as unknown as Extract<GatewaySendPayload, { op: GatewayOpcodes.Identify }>["d"],

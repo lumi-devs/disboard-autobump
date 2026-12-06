@@ -40,6 +40,22 @@ describe("loadConfig", () => {
     expect(config.cooldownMaxHours).toBe(4);
     expect(config.disboardBotId).toBe(DEFAULT_DISBOARD_BOT_ID);
     expect(config.logLevel).toBe("debug");
+    expect(config.status).toBe("invisible");
+  });
+
+  test("normalizes offline status to invisible and reads customStatus", () => {
+    const config = loadConfig({
+      configPath: "/nonexistent/config.json",
+      env: {
+        DISCORD_TOKEN: "valid.test.token",
+        CHANNEL_ID: "1267037237242232832",
+        STATUS: "offline",
+        CUSTOM_STATUS: "chilling",
+      },
+    });
+
+    expect(config.status).toBe("invisible");
+    expect(config.customStatus).toBe("chilling");
   });
 
   test("supports comma-separated CHANNEL_IDS and env overrides over config file", () => {

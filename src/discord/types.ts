@@ -14,6 +14,11 @@ export interface CachedSlashCommand {
   command: ExtendedApplicationCommand;
 }
 
+export interface PresenceConfig {
+  status: "online" | "idle" | "dnd" | "invisible";
+  customStatus?: string;
+}
+
 export interface DiscordClientEvents {
   onReady?: (user: APIUser) => void;
   onResumed?: () => void;

@@ -31,8 +31,16 @@ function main(): void {
   let runner: BumpRunner | null = null;
 
   const client = new RawDiscordClient(config.token, logger, {
+    presence: {
+      status: config.status,
+      customStatus: config.customStatus,
+    },
     onReady: (user) => {
-      logger.info(`Logged in as ${user.username} (${user.id})`);
+      logger.info(`Logged in as ${user.username} (${user.id})`, {
+        status: config.status,
+        ...(config.customStatus ? { customStatus: config.customStatus } : {}),
+      });
+      client.updatePresence();
       if (!started) {
         started = true;
         runner?.start();
@@ -41,6 +49,7 @@ function main(): void {
       }
     },
     onResumed: () => {
+      client.updatePresence();
       runner?.resume();
     },
     onDisconnect: () => {

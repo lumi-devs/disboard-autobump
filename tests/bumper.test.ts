@@ -26,6 +26,7 @@ const baseConfig: AppConfig = {
   cooldownMaxHours: 5,
   disboardBotId: "302050872383242240",
   logLevel: "info",
+  status: "invisible",
 };
 
 describe("Disboard reply helpers", () => {

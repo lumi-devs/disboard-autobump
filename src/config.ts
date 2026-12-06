@@ -10,6 +10,9 @@ const snowflakeSchema = z
   .trim()
   .regex(SNOWFLAKE_REGEX, "Must be a valid Discord snowflake ID (17-20 digits)");
 
+const PRESENCE_STATUSES = ["online", "idle", "dnd", "invisible", "offline"] as const;
+export type DiscordPresenceStatus = "online" | "idle" | "dnd" | "invisible";
+
 const rawFileSchema = z
   .object({
     token: z.string().optional(),
@@ -21,6 +24,8 @@ const rawFileSchema = z
     disboard_bot_id: z.string().optional(),
     webhook_url: z.string().optional(),
     log_level: z.enum(["debug", "info", "warn", "error"]).optional(),
+    status: z.enum(PRESENCE_STATUSES).optional(),
+    custom_status: z.string().optional(),
   })
   .passthrough();
 
@@ -40,6 +45,11 @@ export const appConfigSchema = z
     disboardBotId: snowflakeSchema.default(DEFAULT_DISBOARD_BOT_ID),
     webhookUrl: z.string().url("WEBHOOK_URL must be a valid URL").optional(),
     logLevel: z.enum(["debug", "info", "warn", "error"]).default("info"),
+    status: z
+      .enum(PRESENCE_STATUSES)
+      .default("invisible")
+      .transform((val): DiscordPresenceStatus => (val === "offline" ? "invisible" : val)),
+    customStatus: z.string().trim().min(1).max(128).optional(),
   })
   .superRefine((data, ctx) => {
     if (
@@ -134,6 +144,11 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
   const logLevel = (env.LOG_LEVEL?.trim() || fileConfig.log_level || "info") as LogLevel;
   const disboardBotId =
     env.DISBOARD_BOT_ID?.trim() || fileConfig.disboard_bot_id?.trim() || DEFAULT_DISBOARD_BOT_ID;
+  const status = (env.STATUS?.trim().toLowerCase() || fileConfig.status || "invisible") as
+    | DiscordPresenceStatus
+    | "offline";
+  const rawCustomStatus = env.CUSTOM_STATUS?.trim() || fileConfig.custom_status?.trim() || "";
+  const customStatus = rawCustomStatus === "" ? undefined : rawCustomStatus;
 
   return appConfigSchema.parse({
     token,
@@ -144,5 +159,7 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
     disboardBotId,
     webhookUrl,
     logLevel,
+    status,
+    customStatus,
   });
 }

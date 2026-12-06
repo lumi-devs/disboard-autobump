@@ -4,5 +4,7 @@
   "cooldown_min": 2,
   "cooldown_max": 5,
   "webhook_url": "",
-  "log_level": "info"
+  "log_level": "info",
+  "status": "invisible",
+  "custom_status": ""
 }
