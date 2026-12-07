@@ -230,8 +230,25 @@ impl DiscordClient {
                 .await
             {
                 SessionExit::Shutdown | SessionExit::Fatal => return,
+                SessionExit::ResetAndReconnect => {
+                    attempt = 0;
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                        _ = shutdown.changed() => return,
+                    }
+                }
                 SessionExit::Reconnect => {
                     attempt = attempt.saturating_add(1);
+                    // Clear stale resume state after a failed resume attempt so we fall back to DEFAULT_GW.
+                    if is_resume && attempt >= 2 {
+                        let mut s = self.state.lock().unwrap();
+                        s.session_id = None;
+                        s.seq = None;
+                        s.resume_url = None;
+                        println!(
+                            "[INFO] clearing stale resume session; falling back to default gateway"
+                        );
+                    }
                     let secs = (1u64 << attempt.saturating_sub(1).min(6)).min(60);
                     println!(
                         "[INFO] reconnecting to Discord Gateway in {secs}s (attempt={attempt})"
@@ -252,9 +269,12 @@ impl DiscordClient {
         event_tx: &mpsc::UnboundedSender<GatewayEvent>,
         shutdown: &mut watch::Receiver<bool>,
     ) -> SessionExit {
-        let Ok((ws_stream, _)) = tokio_tungstenite::connect_async(url).await else {
-            eprintln!("[WARN] failed to connect to Discord Gateway");
-            return SessionExit::Reconnect;
+        let (ws_stream, _) = match tokio_tungstenite::connect_async(url).await {
+            Ok(res) => res,
+            Err(err) => {
+                eprintln!("[WARN] failed to connect to Discord Gateway ({url}): {err}");
+                return SessionExit::Reconnect;
+            }
         };
 
         let (mut write, mut read) = ws_stream.split();
@@ -355,7 +375,7 @@ impl DiscordClient {
                                 }
                                 7 => {
                                     println!("[INFO] gateway requested reconnect (OP 7)");
-                                    break SessionExit::Reconnect;
+                                    break SessionExit::ResetAndReconnect;
                                 }
                                 9 => {
                                     let resumable = payload["d"].as_bool().unwrap_or(false);
@@ -709,6 +729,7 @@ impl DiscordClient {
 enum SessionExit {
     Shutdown,
     Reconnect,
+    ResetAndReconnect,
     Fatal,
 }
 
