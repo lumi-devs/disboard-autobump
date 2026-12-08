@@ -45,16 +45,16 @@ pub async fn send(client: &reqwest::Client, webhook_url: Option<&str>, n: Notifi
         return;
     };
     let Ok(target) = build_webhook_url(raw_url) else {
-        eprintln!("[WARN] invalid webhook URL");
+        crate::log_warn!("invalid webhook URL");
         return;
     };
 
     match client.post(target).json(&build_payload(&n)).send().await {
         Ok(resp) if !resp.status().is_success() => {
-            eprintln!("[WARN] webhook returned status {}", resp.status());
+            crate::log_warn!("webhook returned status {}", resp.status());
         }
         Err(err) => {
-            eprintln!("[WARN] webhook request failed: {err}");
+            crate::log_warn!("webhook request failed: {err}");
         }
         Ok(_) => {}
     }

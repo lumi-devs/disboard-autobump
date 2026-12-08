@@ -1,12 +1,13 @@
 use crate::config::Config;
 use crate::discord::{BumpError, DiscordClient, DiscordMessage};
 use crate::scheduler::{calculate_cooldown, format_duration};
-use crate::state::{now_epoch_ms, StateStore};
-use crate::webhook::{self, Notification, COLOR_ERROR, COLOR_INFO, COLOR_SUCCESS};
-use rand::Rng;
+use crate::state::{StateStore, now_epoch_ms};
+use crate::webhook::{self, COLOR_ERROR, COLOR_INFO, COLOR_SUCCESS, Notification};
+use crate::{log_error, log_info, log_warn};
+use rand::RngExt;
 use regex::Regex;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 use tokio::sync::Notify;
 
@@ -14,6 +15,13 @@ const BASE_RETRY: Duration = Duration::from_secs(15);
 const MAX_RETRY: Duration = Duration::from_secs(15 * 60);
 const COOLDOWN_BUFFER: Duration = Duration::from_secs(60);
 const RESUME_MIN_DELAY: Duration = Duration::from_secs(2);
+
+static COOLDOWN_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)please wait another\s+(\d+)\s+minute").expect("valid cooldown regex")
+});
+static PROMO_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\n\s*\*\*Bump sooner with DISBOARD Pro\.").expect("valid promo regex")
+});
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RunnerStatus {
@@ -66,54 +74,57 @@ impl BumpRunner {
 
     pub fn start(self: &Arc<Self>) {
         {
-            let mut st = self.status.lock().unwrap();
-            if *st != RunnerStatus::Stopped {
+            let mut status = self.status.lock().unwrap();
+            if *status != RunnerStatus::Stopped {
                 return;
             }
-            *st = RunnerStatus::Running;
+            *status = RunnerStatus::Running;
         }
 
-        println!(
-            "[INFO] starting per-channel autobump scheduler channels={:?}",
+        log_info!(
+            "starting per-channel autobump scheduler channels={:?}",
             self.cfg.channel_ids
         );
 
         for channel_id in &self.cfg.channel_ids {
             let runner = Arc::clone(self);
-            let cid = channel_id.clone();
+            let channel = channel_id.clone();
             tokio::spawn(async move {
-                runner.channel_loop(cid).await;
+                runner.channel_loop(channel).await;
             });
         }
     }
 
     pub fn pause(&self) {
-        let mut st = self.status.lock().unwrap();
-        if *st != RunnerStatus::Running {
+        let mut status = self.status.lock().unwrap();
+        if *status != RunnerStatus::Running {
             return;
         }
-        *st = RunnerStatus::Paused;
-        println!("[WARN] paused bump timers while Discord Gateway is disconnected");
+        *status = RunnerStatus::Paused;
+        log_warn!("paused bump timers while Discord Gateway is disconnected");
         for slot in self.slots.lock().unwrap().values() {
             slot.notify.notify_one();
         }
     }
 
     pub fn resume(&self) {
-        let mut st = self.status.lock().unwrap();
-        if *st != RunnerStatus::Paused {
+        let mut status = self.status.lock().unwrap();
+        if *status != RunnerStatus::Paused {
             return;
         }
-        *st = RunnerStatus::Running;
-        println!("[INFO] resuming per-channel bump timers after Gateway reconnect");
+        *status = RunnerStatus::Running;
+        log_info!("resuming per-channel bump timers after Gateway reconnect");
         for slot in self.slots.lock().unwrap().values() {
             slot.notify.notify_one();
         }
     }
 
     pub fn stop(&self) {
-        let mut st = self.status.lock().unwrap();
-        *st = RunnerStatus::Stopped;
+        let mut status = self.status.lock().unwrap();
+        if *status == RunnerStatus::Stopped {
+            return;
+        }
+        *status = RunnerStatus::Stopped;
         for slot in self.slots.lock().unwrap().values() {
             slot.notify.notify_one();
         }
@@ -125,36 +136,30 @@ impl BumpRunner {
             .lock()
             .unwrap()
             .get(&channel_id)
-            .unwrap()
+            .expect("channel slot exists")
             .notify
             .clone();
 
-        let mut next_delay = if let Some(saved_ms) = self.store.get_next_bump_ms(&channel_id) {
-            let now = now_epoch_ms();
-            if saved_ms > now {
-                let d = Duration::from_millis(saved_ms - now);
-                println!(
-                    "[INFO] restored active cooldown channel={channel_id} in={}",
-                    format_duration(d)
+        let mut next_delay = match self.store.get_next_bump_ms(&channel_id) {
+            Some(saved_ms) if saved_ms > now_epoch_ms() => {
+                let delay = Duration::from_millis(saved_ms - now_epoch_ms());
+                log_info!(
+                    "restored active cooldown channel={channel_id} in={}",
+                    format_duration(delay)
                 );
-                d
-            } else {
-                Duration::ZERO
+                delay
             }
-        } else {
-            Duration::ZERO
+            _ => Duration::ZERO,
         };
 
         loop {
             let target_ms = now_epoch_ms().saturating_add(next_delay.as_millis() as u64);
-            // Wait until target_ms while running, or wait while paused
+
             loop {
-                let current_status = *self.status.lock().unwrap();
-                match current_status {
+                let status = *self.status.lock().unwrap();
+                match status {
                     RunnerStatus::Stopped => return,
-                    RunnerStatus::Paused => {
-                        notify.notified().await;
-                    }
+                    RunnerStatus::Paused => notify.notified().await,
                     RunnerStatus::Running => {
                         let now = now_epoch_ms();
                         if now >= target_ms {
@@ -174,15 +179,13 @@ impl BumpRunner {
             }
 
             match self.bump_once(&channel_id).await {
-                BumpOutcome::Paused => {
-                    next_delay = RESUME_MIN_DELAY;
-                }
+                BumpOutcome::Paused => next_delay = RESUME_MIN_DELAY,
                 BumpOutcome::Next(delay) => {
                     next_delay = delay;
                     let next_at = now_epoch_ms().saturating_add(delay.as_millis() as u64);
                     self.store.set_next_bump_ms(&channel_id, next_at);
-                    println!(
-                        "[INFO] next bump scheduled channel={channel_id} in={}",
+                    log_info!(
+                        "next bump scheduled channel={channel_id} in={}",
                         format_duration(delay)
                     );
                 }
@@ -200,25 +203,26 @@ impl BumpRunner {
             .trigger_bump(channel_id, &self.cfg.disboard_bot_id)
             .await
         {
-            Ok((channel_name, msg)) => {
+            Ok((channel_name, message)) => {
                 if let Some(slot) = self.slots.lock().unwrap().get_mut(channel_id) {
                     slot.failures = 0;
                 }
-                let reply = extract_disboard_reply(msg.as_ref());
-                if let Some(wait_min) = parse_cooldown_minutes(&reply) {
-                    let delay = Duration::from_secs(wait_min * 60) + COOLDOWN_BUFFER;
-                    println!(
-                        "[WARN] disboard bump is on cooldown channel={channel_id} name={channel_name} wait_minutes={wait_min}"
+
+                let reply = extract_disboard_reply(message.as_ref());
+                if let Some(wait_minutes) = parse_cooldown_minutes(&reply) {
+                    let delay = Duration::from_secs(wait_minutes * 60) + COOLDOWN_BUFFER;
+                    log_warn!(
+                        "disboard bump is on cooldown channel={channel_id} name={channel_name} wait_minutes={wait_minutes}"
                     );
-                    let desc = format!(
-                        "Disboard reported a cooldown in <#{channel_id}> ({wait_min}m remaining)."
+                    let description = format!(
+                        "Disboard reported a cooldown in <#{channel_id}> ({wait_minutes}m remaining)."
                     );
                     webhook::send(
                         &self.http,
                         self.cfg.webhook_url.as_deref(),
                         Notification {
                             title: "Disboard Bump On Cooldown",
-                            description: &desc,
+                            description: &description,
                             color: COLOR_INFO,
                         },
                     )
@@ -230,16 +234,18 @@ impl BumpRunner {
                     self.cfg.cooldown_min,
                     self.cfg.cooldown_max,
                     self.cfg.cooldown_fixed,
-                    &mut || rand::thread_rng().gen::<f64>(),
+                    &mut || rand::rng().random_range(0.0..1.0),
                 );
-                println!("[INFO] bump command sent successfully channel={channel_id} name={channel_name}");
-                let desc = format!("Triggered `/bump` in <#{channel_id}>.");
+                log_info!(
+                    "bump command sent successfully channel={channel_id} name={channel_name}"
+                );
+                let description = format!("Triggered `/bump` in <#{channel_id}>.");
                 webhook::send(
                     &self.http,
                     self.cfg.webhook_url.as_deref(),
                     Notification {
                         title: "Disboard Bump Sent",
-                        description: &desc,
+                        description: &description,
                         color: COLOR_SUCCESS,
                     },
                 )
@@ -250,28 +256,30 @@ impl BumpRunner {
             Err(err) => {
                 let failures = {
                     let mut slots = self.slots.lock().unwrap();
-                    if let Some(slot) = slots.get_mut(channel_id) {
-                        slot.failures = slot.failures.saturating_add(1);
-                        slot.failures
-                    } else {
-                        1
+                    match slots.get_mut(channel_id) {
+                        Some(slot) => {
+                            slot.failures = slot.failures.saturating_add(1);
+                            slot.failures
+                        }
+                        None => 1,
                     }
                 };
 
-                let delay = if let BumpError::RateLimited(d) = err {
-                    d
-                } else {
-                    let mult = 1u64 << failures.saturating_sub(1).min(10);
-                    BASE_RETRY.saturating_mul(mult as u32).min(MAX_RETRY)
+                let delay = match err {
+                    BumpError::RateLimited(delay) => delay,
+                    _ => {
+                        let multiplier = 1u64 << failures.saturating_sub(1).min(10);
+                        BASE_RETRY.saturating_mul(multiplier as u32).min(MAX_RETRY)
+                    }
                 };
-                eprintln!("[ERROR] error executing /bump channel={channel_id}: {err}");
-                let desc = format!("Failed to trigger `/bump` in <#{channel_id}>: {err}");
+                log_error!("error executing /bump channel={channel_id}: {err}");
+                let description = format!("Failed to trigger `/bump` in <#{channel_id}>: {err}");
                 webhook::send(
                     &self.http,
                     self.cfg.webhook_url.as_deref(),
                     Notification {
                         title: "Disboard Bump Failed",
-                        description: &desc,
+                        description: &description,
                         color: COLOR_ERROR,
                     },
                 )
@@ -287,37 +295,40 @@ enum BumpOutcome {
     Next(Duration),
 }
 
-pub fn extract_disboard_reply(msg: Option<&DiscordMessage>) -> String {
-    let Some(m) = msg else {
+pub fn extract_disboard_reply(message: Option<&DiscordMessage>) -> String {
+    let Some(message) = message else {
         return String::new();
     };
+
     let mut parts = Vec::new();
-    let content = strip_promo(&m.content);
+    let content = strip_promo(&message.content);
     if !content.is_empty() {
         parts.push(content);
     }
-    for e in &m.embeds {
-        let desc = strip_promo(&e.description);
-        if !desc.is_empty() {
-            parts.push(desc);
-        } else if !e.title.trim().is_empty() {
-            parts.push(e.title.trim().to_string());
+    for embed in &message.embeds {
+        let description = strip_promo(&embed.description);
+        if !description.is_empty() {
+            parts.push(description);
+        } else if !embed.title.trim().is_empty() {
+            parts.push(embed.title.trim().to_string());
         }
     }
     parts.join(" — ")
 }
 
 pub fn parse_cooldown_minutes(reply: &str) -> Option<u64> {
-    let re = Regex::new(r"(?i)please wait another\s+(\d+)\s+minute").ok()?;
-    let caps = re.captures(reply)?;
-    let mins: u64 = caps.get(1)?.as_str().parse().ok()?;
-    (mins > 0).then_some(mins)
+    let captures = COOLDOWN_RE.captures(reply)?;
+    let minutes: u64 = captures.get(1)?.as_str().parse().ok()?;
+    (minutes > 0).then_some(minutes)
 }
 
-fn strip_promo(s: &str) -> String {
-    let re = Regex::new(r"(?i)\n\s*\*\*Bump sooner with DISBOARD Pro\.").unwrap();
-    let trimmed = re.split(s).next().unwrap_or(s).trim().to_string();
-    trimmed
+fn strip_promo(text: &str) -> String {
+    PROMO_RE
+        .split(text)
+        .next()
+        .unwrap_or(text)
+        .trim()
+        .to_string()
 }
 
 #[cfg(test)]
@@ -327,7 +338,8 @@ mod tests {
 
     #[test]
     fn extracts_and_parses_cooldown_without_promo() {
-        let msg = DiscordMessage {
+        let message = DiscordMessage {
+            id: "175928847299117063".into(),
             channel_id: "123".into(),
             nonce: None,
             content: String::new(),
@@ -335,13 +347,24 @@ mod tests {
                 title: "DISBOARD".into(),
                 description: "Please wait another 96 minutes until the server can be bumped\n\n**Bump sooner with DISBOARD Pro.**\nPromo".into(),
             }],
-            author: DiscordAuthor { id: "302050872383242240".into() },
+            author: DiscordAuthor {
+                id: "302050872383242240".into(),
+            },
         };
-        let reply = extract_disboard_reply(Some(&msg));
+        let reply = extract_disboard_reply(Some(&message));
         assert_eq!(
             reply,
             "Please wait another 96 minutes until the server can be bumped"
         );
         assert_eq!(parse_cooldown_minutes(&reply), Some(96));
+    }
+
+    #[test]
+    fn ignores_non_positive_cooldowns() {
+        assert_eq!(
+            parse_cooldown_minutes("Please wait another 0 minutes"),
+            None
+        );
+        assert_eq!(parse_cooldown_minutes("no cooldown here"), None);
     }
 }

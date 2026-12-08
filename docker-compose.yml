@@ -10,3 +10,11 @@ services:
       COOLDOWN_MAX: ${COOLDOWN_MAX:-5}
       WEBHOOK_URL: ${WEBHOOK_URL:-}
       LOG_LEVEL: ${LOG_LEVEL:-info}
+      STATUS: ${STATUS:-invisible}
+      CUSTOM_STATUS: ${CUSTOM_STATUS:-}
+      STATE_FILE: /data/state.json
+    volumes:
+      - autobump-data:/data
+
+volumes:
+  autobump-data:

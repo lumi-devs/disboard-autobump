@@ -1,5 +1,5 @@
-use regex::Regex;
 use serde::Deserialize;
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 use url::Url;
@@ -63,6 +63,21 @@ impl Config {
         let (cooldown_min, cooldown_max, cooldown_fixed) = resolve_cooldowns(&getenv, &file)?;
         let channel_ids = resolve_channel_ids(getenv("CHANNEL_IDS"), file.channel_ids)?;
 
+        let disboard_bot_id = non_empty(getenv("DISBOARD_BOT_ID"))
+            .or_else(|| non_empty(file.disboard_bot_id))
+            .unwrap_or_else(|| DEFAULT_DISBOARD_BOT_ID.into());
+        if !is_snowflake(&disboard_bot_id) {
+            return Err(format!(
+                "Invalid DISBOARD_BOT_ID snowflake: {disboard_bot_id}"
+            ));
+        }
+
+        let log_level = normalize_log_level(
+            &non_empty(getenv("LOG_LEVEL"))
+                .or_else(|| non_empty(file.log_level))
+                .unwrap_or_else(|| "info".into()),
+        )?;
+
         let webhook_url = non_empty(getenv("WEBHOOK_URL")).or_else(|| non_empty(file.webhook_url));
         if let Some(ref u) = webhook_url {
             let parsed =
@@ -80,10 +95,10 @@ impl Config {
 
         let custom_status =
             non_empty(getenv("CUSTOM_STATUS")).or_else(|| non_empty(file.custom_status));
-        if let Some(ref cs) = custom_status {
-            if cs.chars().count() > 128 {
-                return Err("CUSTOM_STATUS must be at most 128 characters".into());
-            }
+        if let Some(ref cs) = custom_status
+            && cs.chars().count() > 128
+        {
+            return Err("CUSTOM_STATUS must be at most 128 characters".into());
         }
 
         Ok(Self {
@@ -92,14 +107,9 @@ impl Config {
             cooldown_min,
             cooldown_max,
             cooldown_fixed,
-            disboard_bot_id: non_empty(getenv("DISBOARD_BOT_ID"))
-                .or_else(|| non_empty(file.disboard_bot_id))
-                .unwrap_or_else(|| DEFAULT_DISBOARD_BOT_ID.into()),
+            disboard_bot_id,
             webhook_url,
-            log_level: non_empty(getenv("LOG_LEVEL"))
-                .or_else(|| non_empty(file.log_level))
-                .unwrap_or_else(|| "info".into())
-                .to_lowercase(),
+            log_level,
             status,
             custom_status,
             state_file: non_empty(getenv("STATE_FILE"))
@@ -150,13 +160,22 @@ fn resolve_channel_ids(
         return Err("CHANNEL_IDS is required".into());
     }
 
-    let snowflake_re = Regex::new(r"^\d{17,20}$").unwrap();
+    let mut seen = HashSet::with_capacity(ids.len());
+    let ids: Vec<String> = ids
+        .into_iter()
+        .filter(|id| seen.insert(id.clone()))
+        .collect();
+
     for id in &ids {
-        if !snowflake_re.is_match(id) {
+        if !is_snowflake(id) {
             return Err(format!("Invalid Discord channel snowflake: {id}"));
         }
     }
     Ok(ids)
+}
+
+fn is_snowflake(value: &str) -> bool {
+    (17..=20).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 fn resolve_cooldowns(
@@ -212,6 +231,16 @@ fn normalize_status(raw: &str) -> Result<String, String> {
     }
 }
 
+fn normalize_log_level(raw: &str) -> Result<String, String> {
+    match raw.trim().to_lowercase().as_str() {
+        "error" => Ok("error".into()),
+        "warn" | "warning" => Ok("warn".into()),
+        "info" => Ok("info".into()),
+        "debug" | "trace" => Ok("debug".into()),
+        other => Err(format!("Invalid LOG_LEVEL: {other:?}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,34 +287,100 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_configs() {
-        assert!(Config::load(
-            Some("/nonexistent"),
-            env_map(&[("CHANNEL_IDS", "1267037237242232832")])
-        )
-        .is_err());
-        assert!(Config::load(
-            Some("/nonexistent"),
+    fn deduplicates_channel_ids() {
+        let cfg = Config::load(
+            Some("/nonexistent/config.json"),
             env_map(&[
-                ("DISCORD_TOKEN", "PUT YOUR TOKEN HERE"),
-                ("CHANNEL_IDS", "1267037237242232832")
-            ])
+                ("DISCORD_TOKEN", "valid.tok"),
+                (
+                    "CHANNEL_IDS",
+                    "1267037237242232832,1267037237242232832,987654321098765432",
+                ),
+            ]),
         )
-        .is_err());
-        assert!(Config::load(
-            Some("/nonexistent"),
-            env_map(&[("DISCORD_TOKEN", "tok"), ("CHANNEL_IDS", "bad")])
-        )
-        .is_err());
-        assert!(Config::load(
-            Some("/nonexistent"),
+        .unwrap();
+        assert_eq!(
+            cfg.channel_ids,
+            vec![
+                "1267037237242232832".to_string(),
+                "987654321098765432".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn normalizes_log_levels() {
+        let cfg = Config::load(
+            Some("/nonexistent/config.json"),
             env_map(&[
-                ("DISCORD_TOKEN", "tok"),
+                ("DISCORD_TOKEN", "valid.tok"),
                 ("CHANNEL_IDS", "1267037237242232832"),
-                ("COOLDOWN_MIN", "5"),
-                ("COOLDOWN_MAX", "2")
-            ])
+                ("LOG_LEVEL", "WARNING"),
+            ]),
         )
-        .is_err());
+        .unwrap();
+        assert_eq!(cfg.log_level, "warn");
+    }
+
+    #[test]
+    fn rejects_invalid_configs() {
+        assert!(
+            Config::load(
+                Some("/nonexistent"),
+                env_map(&[("CHANNEL_IDS", "1267037237242232832")])
+            )
+            .is_err()
+        );
+        assert!(
+            Config::load(
+                Some("/nonexistent"),
+                env_map(&[
+                    ("DISCORD_TOKEN", "PUT YOUR TOKEN HERE"),
+                    ("CHANNEL_IDS", "1267037237242232832")
+                ])
+            )
+            .is_err()
+        );
+        assert!(
+            Config::load(
+                Some("/nonexistent"),
+                env_map(&[("DISCORD_TOKEN", "tok"), ("CHANNEL_IDS", "bad")])
+            )
+            .is_err()
+        );
+        assert!(
+            Config::load(
+                Some("/nonexistent"),
+                env_map(&[
+                    ("DISCORD_TOKEN", "tok"),
+                    ("CHANNEL_IDS", "1267037237242232832"),
+                    ("COOLDOWN_MIN", "5"),
+                    ("COOLDOWN_MAX", "2")
+                ])
+            )
+            .is_err()
+        );
+        assert!(
+            Config::load(
+                Some("/nonexistent"),
+                env_map(&[
+                    ("DISCORD_TOKEN", "tok"),
+                    ("CHANNEL_IDS", "1267037237242232832"),
+                    ("LOG_LEVEL", "loud")
+                ])
+            )
+            .is_err()
+        );
+        assert!(
+            Config::load(
+                Some("/nonexistent"),
+                env_map(&[
+                    ("DISCORD_TOKEN", "tok"),
+                    ("CHANNEL_IDS", "1267037237242232832"),
+                    ("DISBOARD_BOT_ID", "not-a-snowflake")
+                ])
+            )
+            .is_err()
+        );
     }
 }

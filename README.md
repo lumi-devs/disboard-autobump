@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-1.85%2B-DEA584?logo=rust&logoColor=white" alt="Rust" /></a>
+  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-1.88%2B-DEA584?logo=rust&logoColor=white" alt="Rust" /></a>
   <a href="https://github.com/lumi-devs/disboard-autobump/pkgs/container/disboard-autobump"><img src="https://img.shields.io/badge/Docker-GHCR-2496ED?logo=docker&logoColor=white" alt="Docker" /></a>
   <a href="https://github.com/lumi-devs/disboard-autobump"><img src="https://img.shields.io/badge/Status-Active-2EA043" alt="Status" /></a>
   <a href="https://github.com/lumi-devs/disboard-autobump/stargazers"><img src="https://img.shields.io/github/stars/lumi-devs/disboard-autobump?style=social" alt="Stars" /></a>
@@ -64,6 +64,9 @@ cp .env.example .env
 docker compose up -d
 ```
 
+Compose mounts the `autobump-data` volume at `/data`, so active cooldowns
+survive container recreation (`STATE_FILE=/data/state.json`).
+
 ### Local Setup
 
 1. Clone the repository
@@ -91,7 +94,7 @@ cd disboard-autobump
 | Variable | JSON Key | Default | Description |
 | --- | --- | --- | --- |
 | `DISCORD_TOKEN` | `token` | — | Discord user token (required) |
-| `CHANNEL_IDS` | `channel_ids` | — | Target channel ID(s), single or comma-separated |
+| `CHANNEL_IDS` | `channel_ids` | — | Target channel ID(s), single or comma-separated (duplicates are removed) |
 | `COOLDOWN_MIN` | `cooldown_min` | `2` | Minimum cooldown in hours |
 | `COOLDOWN_MAX` | `cooldown_max` | `5` | Maximum cooldown in hours |
 | `COOLDOWN` | `cooldown` | — | Fixed cooldown in hours (used if min/max are unset) |
@@ -99,6 +102,13 @@ cd disboard-autobump
 | `CUSTOM_STATUS` | `custom_status` | — | Optional custom status text |
 | `WEBHOOK_URL` | `webhook_url` | — | Discord webhook URL for status notifications |
 | `LOG_LEVEL` | `log_level` | `info` | `debug`, `info`, `warn`, or `error` |
+| `DISBOARD_BOT_ID` | `disboard_bot_id` | `302050872383242240` | Disboard bot ID |
+| `CONFIG_PATH` | — | `config/config.json` | Optional JSON config path |
+| `STATE_FILE` | — | `/tmp/autobump-state.json` | Cooldown persistence file |
+| `HEALTH_FILE` | — | `/tmp/autobump-healthy` | Healthcheck freshness marker |
+
+> Run exactly one container per Discord token. Two instances bumping the same
+> channel will produce duplicate `/bump` calls.
 
 ## Usage
 

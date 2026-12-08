@@ -1,15 +1,16 @@
 mod gateway;
 mod rest;
 
-use rand::Rng;
+use crate::state::now_epoch_ms;
+use rand::RngExt;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, oneshot, watch};
 
-const DISCORD_EPOCH_MS: u64 = 1_420_070_400_000;
+pub(super) const DISCORD_EPOCH_MS: u64 = 1_420_070_400_000;
 const REPLY_TIMEOUT: Duration = Duration::from_secs(12);
 
 #[derive(Debug, Clone)]
@@ -28,6 +29,8 @@ pub struct DiscordEmbed {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct DiscordMessage {
+    #[serde(default)]
+    pub id: String,
     pub channel_id: String,
     #[serde(default)]
     pub nonce: Option<Value>,
@@ -69,10 +72,10 @@ impl std::fmt::Display for BumpError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Disconnected => write!(f, "discord gateway is not connected"),
-            Self::RateLimited(d) => {
-                write!(f, "discord rate limited (retry after {}s)", d.as_secs())
+            Self::RateLimited(delay) => {
+                write!(f, "discord rate limited (retry after {}s)", delay.as_secs())
             }
-            Self::Other(s) => write!(f, "{s}"),
+            Self::Other(message) => write!(f, "{message}"),
         }
     }
 }
@@ -108,6 +111,8 @@ pub(super) struct Waiter {
     pub nonce: String,
     pub channel_id: String,
     pub author_id: String,
+    /// Unix epoch milliseconds at registration, used to ignore older messages.
+    pub created_ms: u64,
     pub tx: oneshot::Sender<DiscordMessage>,
 }
 
@@ -151,8 +156,8 @@ impl DiscordClient {
     }
 
     pub fn is_connected(&self) -> bool {
-        let guard = self.state.lock().unwrap();
-        guard.connected && guard.session_id.is_some()
+        let state = self.state.lock().unwrap();
+        state.connected && state.session_id.is_some()
     }
 
     pub async fn run(
@@ -169,22 +174,28 @@ impl DiscordClient {
         bot_id: &str,
     ) -> Result<(String, Option<DiscordMessage>), BumpError> {
         let session_id = {
-            let st = self.state.lock().unwrap();
-            if !st.connected {
+            let state = self.state.lock().unwrap();
+            if !state.connected {
                 return Err(BumpError::Disconnected);
             }
-            st.session_id.clone().ok_or(BumpError::Disconnected)?
+            state.session_id.clone().ok_or(BumpError::Disconnected)?
         };
 
-        let ch = rest::get_channel(self, channel_id).await?;
-        let entry = rest::find_bump_command(self, channel_id, &ch.guild_id, bot_id).await?;
+        let channel = rest::get_channel(self, channel_id).await?;
+        let command = rest::find_bump_command(self, channel_id, &channel.guild_id, bot_id).await?;
 
         let nonce = generate_nonce();
         let (waiter_id, rx) = self.register_waiter(&nonce, channel_id, bot_id);
 
-        if let Err(err) =
-            rest::post_interaction(self, &session_id, channel_id, &ch.guild_id, &entry, &nonce)
-                .await
+        if let Err(err) = rest::post_interaction(
+            self,
+            &session_id,
+            channel_id,
+            &channel.guild_id,
+            &command,
+            &nonce,
+        )
+        .await
         {
             self.remove_waiter(waiter_id);
             return Err(err);
@@ -195,7 +206,7 @@ impl DiscordClient {
             .ok()
             .and_then(Result::ok);
         self.remove_waiter(waiter_id);
-        Ok((ch.name, reply))
+        Ok((channel.name, reply))
     }
 
     pub(super) fn presence_payload(&self) -> Value {
@@ -205,8 +216,8 @@ impl DiscordClient {
             &self.presence.status
         };
         let activities = match &self.presence.custom_status {
-            Some(cs) if !cs.is_empty() => {
-                json!([{ "name": "Custom Status", "type": 4, "state": cs }])
+            Some(custom) if !custom.is_empty() => {
+                json!([{ "name": "Custom Status", "type": 4, "state": custom }])
             }
             _ => json!([]),
         };
@@ -225,14 +236,15 @@ impl DiscordClient {
         author_id: &str,
     ) -> (u64, oneshot::Receiver<DiscordMessage>) {
         let (tx, rx) = oneshot::channel();
-        let mut st = self.state.lock().unwrap();
-        let id = st.next_waiter_id;
-        st.next_waiter_id += 1;
-        st.waiters.push(Waiter {
+        let mut state = self.state.lock().unwrap();
+        let id = state.next_waiter_id;
+        state.next_waiter_id += 1;
+        state.waiters.push(Waiter {
             id,
             nonce: nonce.to_string(),
             channel_id: channel_id.to_string(),
             author_id: author_id.to_string(),
+            created_ms: now_epoch_ms(),
             tx,
         });
         (id, rx)
@@ -248,7 +260,7 @@ fn generate_nonce() -> String {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64;
-    let ts = now_ms.saturating_sub(DISCORD_EPOCH_MS);
-    let rand_bits = rand::thread_rng().gen_range(0u64..4096);
-    ((ts << 22) | rand_bits).to_string()
+    let timestamp = now_ms.saturating_sub(DISCORD_EPOCH_MS);
+    let random_bits = rand::rng().random_range(0u64..4096);
+    ((timestamp << 22) | random_bits).to_string()
 }

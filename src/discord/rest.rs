@@ -1,7 +1,7 @@
 use super::{AppCommand, BumpError, CachedCommand, ChannelInfo, DiscordClient};
 use reqwest::multipart;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::time::Duration;
 
 const API_BASE: &str = "https://discord.com/api/v10";
@@ -115,10 +115,9 @@ pub(super) async fn post_interaction(
         entry.cmd.cmd_type
     };
 
-    let payload = json!({
+    let mut payload = json!({
         "type": 2,
         "application_id": entry.app_id,
-        "guild_id": guild_id,
         "channel_id": channel_id,
         "session_id": session_id,
         "data": {
@@ -130,10 +129,12 @@ pub(super) async fn post_interaction(
             "attachments": []
         },
         "nonce": nonce
-    })
-    .to_string();
+    });
+    if !guild_id.is_empty() {
+        payload["guild_id"] = json!(guild_id);
+    }
 
-    let form = multipart::Form::new().text("payload_json", payload);
+    let form = multipart::Form::new().text("payload_json", payload.to_string());
     let resp = client
         .http
         .post(format!("{API_BASE}/interactions"))
