@@ -24,6 +24,21 @@ enum SessionExit {
     Reidentify,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CloseAction {
+    Fatal,
+    Reidentify,
+    Resume,
+}
+
+fn classify_close_code(code: u16) -> CloseAction {
+    match code {
+        4004 | 4010 | 4011 | 4012 | 4013 | 4014 => CloseAction::Fatal,
+        1000 | 4003 | 4005 | 4006 | 4007 | 4008 | 4009 => CloseAction::Reidentify,
+        _ => CloseAction::Resume,
+    }
+}
+
 struct SessionOutcome {
     exit: SessionExit,
     stable: bool,
@@ -105,9 +120,13 @@ pub(super) async fn run(
             }
             SessionExit::Reidentify => {
                 clear_session(&client.state);
-                let seconds = rand::rng().random_range(1..=5);
-                crate::log_info!("starting a fresh Discord Gateway session in {seconds}s");
-                if sleep_or_shutdown(Duration::from_secs(seconds), &mut shutdown).await {
+                let recommended = Duration::from_secs(rand::rng().random_range(1..=5));
+                let delay = backoff.next_delay().max(recommended);
+                crate::log_info!(
+                    "starting a fresh Discord Gateway session in {}s",
+                    delay.as_secs()
+                );
+                if sleep_or_shutdown(delay, &mut shutdown).await {
                     return;
                 }
             }
@@ -274,22 +293,18 @@ fn handle_frame(
         Ok(WsMessage::Close(frame)) => {
             let code = frame.as_ref().map_or(1000, |f| u16::from(f.code));
             let reason = frame.map_or_else(String::new, |f| f.reason.to_string());
-            match code {
-                4004 | 4010 | 4011 | 4012 | 4013 | 4014 => {
+            match classify_close_code(code) {
+                CloseAction::Fatal => {
                     crate::log_error!("Discord Gateway closed fatally ({code}): {reason}");
                     let _ = event_tx.send(GatewayEvent::FatalError { code, reason });
                     Some(SessionExit::Fatal)
                 }
-                1000 | 1001 => {
-                    crate::log_info!("Discord Gateway closed normally ({code}); resuming session");
-                    Some(SessionExit::Reconnect)
-                }
-                4007 | 4009 => {
+                CloseAction::Reidentify => {
                     crate::log_warn!("Discord Gateway session ended ({code}): {reason}");
                     Some(SessionExit::Reidentify)
                 }
-                _ => {
-                    crate::log_warn!("Discord Gateway closed ({code}): {reason}");
+                CloseAction::Resume => {
+                    crate::log_info!("Discord Gateway closed ({code}); resuming session");
                     Some(SessionExit::Reconnect)
                 }
             }
@@ -530,5 +545,23 @@ mod tests {
     fn decodes_snowflake_timestamps() {
         assert!(message_timestamp_ms("175928847299117063").is_some());
         assert_eq!(message_timestamp_ms("not-a-snowflake"), None);
+    }
+
+    #[test]
+    fn classifies_gateway_close_codes() {
+        assert_eq!(classify_close_code(1000), CloseAction::Reidentify);
+        assert_eq!(classify_close_code(1001), CloseAction::Resume);
+        assert_eq!(classify_close_code(4000), CloseAction::Resume);
+        assert_eq!(classify_close_code(4001), CloseAction::Resume);
+        assert_eq!(classify_close_code(4002), CloseAction::Resume);
+        assert_eq!(classify_close_code(4003), CloseAction::Reidentify);
+        assert_eq!(classify_close_code(4004), CloseAction::Fatal);
+        assert_eq!(classify_close_code(4005), CloseAction::Reidentify);
+        assert_eq!(classify_close_code(4007), CloseAction::Reidentify);
+        assert_eq!(classify_close_code(4008), CloseAction::Reidentify);
+        assert_eq!(classify_close_code(4009), CloseAction::Reidentify);
+        assert_eq!(classify_close_code(4011), CloseAction::Fatal);
+        assert_eq!(classify_close_code(4014), CloseAction::Fatal);
+        assert_eq!(classify_close_code(4999), CloseAction::Resume);
     }
 }

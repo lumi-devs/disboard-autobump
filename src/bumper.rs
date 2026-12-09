@@ -341,4 +341,17 @@ mod tests {
         );
         assert_eq!(parse_cooldown_minutes("no cooldown here"), None);
     }
+
+    #[test]
+    fn parses_messy_cooldown_text() {
+        assert_eq!(
+            parse_cooldown_minutes("PLEASE WAIT ANOTHER\n  12  MINUTES"),
+            Some(12)
+        );
+        assert_eq!(
+            parse_cooldown_minutes("Please wait another 7 seconds"),
+            None
+        );
+        assert_eq!(parse_cooldown_minutes("Please wait another minutes"), None);
+    }
 }
