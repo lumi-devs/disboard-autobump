@@ -111,9 +111,8 @@ pub(super) struct Waiter {
     pub nonce: String,
     pub channel_id: String,
     pub author_id: String,
-    /// Unix epoch milliseconds at registration, used to ignore older messages.
     pub created_ms: u64,
-    pub tx: oneshot::Sender<DiscordMessage>,
+    pub tx: Option<oneshot::Sender<DiscordMessage>>,
 }
 
 pub(super) struct SharedState {
@@ -245,7 +244,7 @@ impl DiscordClient {
             channel_id: channel_id.to_string(),
             author_id: author_id.to_string(),
             created_ms: now_epoch_ms(),
-            tx,
+            tx: Some(tx),
         });
         (id, rx)
     }

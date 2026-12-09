@@ -5,23 +5,17 @@ use crate::state::{StateStore, now_epoch_ms};
 use crate::webhook::{self, COLOR_ERROR, COLOR_INFO, COLOR_SUCCESS, Notification};
 use crate::{log_error, log_info, log_warn};
 use rand::RngExt;
-use regex::Regex;
-use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::Notify;
+use tokio::sync::watch;
 
 const BASE_RETRY: Duration = Duration::from_secs(15);
 const MAX_RETRY: Duration = Duration::from_secs(15 * 60);
 const COOLDOWN_BUFFER: Duration = Duration::from_secs(60);
 const RESUME_MIN_DELAY: Duration = Duration::from_secs(2);
 
-static COOLDOWN_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)please wait another\s+(\d+)\s+minute").expect("valid cooldown regex")
-});
-static PROMO_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\n\s*\*\*Bump sooner with DISBOARD Pro\.").expect("valid promo regex")
-});
+const COOLDOWN_MARKER: &str = "please wait another";
+const PROMO_MARKER: &str = "**bump sooner with disboard pro.";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RunnerStatus {
@@ -30,18 +24,12 @@ enum RunnerStatus {
     Stopped,
 }
 
-struct ChannelSlot {
-    failures: u32,
-    notify: Arc<Notify>,
-}
-
 pub struct BumpRunner {
     cfg: Config,
     client: Arc<DiscordClient>,
     http: reqwest::Client,
     store: Arc<StateStore>,
-    status: Mutex<RunnerStatus>,
-    slots: Mutex<HashMap<String, ChannelSlot>>,
+    status: watch::Sender<RunnerStatus>,
 }
 
 impl BumpRunner {
@@ -51,35 +39,22 @@ impl BumpRunner {
         http: reqwest::Client,
         store: Arc<StateStore>,
     ) -> Arc<Self> {
-        let mut slots = HashMap::with_capacity(cfg.channel_ids.len());
-        for id in &cfg.channel_ids {
-            slots.insert(
-                id.clone(),
-                ChannelSlot {
-                    failures: 0,
-                    notify: Arc::new(Notify::new()),
-                },
-            );
-        }
+        let (status, _) = watch::channel(RunnerStatus::Stopped);
 
         Arc::new(Self {
             cfg,
             client,
             http,
             store,
-            status: Mutex::new(RunnerStatus::Stopped),
-            slots: Mutex::new(slots),
+            status,
         })
     }
 
     pub fn start(self: &Arc<Self>) {
-        {
-            let mut status = self.status.lock().unwrap();
-            if *status != RunnerStatus::Stopped {
-                return;
-            }
-            *status = RunnerStatus::Running;
+        if *self.status.borrow() != RunnerStatus::Stopped {
+            return;
         }
+        self.status.send_replace(RunnerStatus::Running);
 
         log_info!(
             "starting per-channel autobump scheduler channels={:?}",
@@ -89,60 +64,46 @@ impl BumpRunner {
         for channel_id in &self.cfg.channel_ids {
             let runner = Arc::clone(self);
             let channel = channel_id.clone();
+            let status = self.status.subscribe();
             tokio::spawn(async move {
-                runner.channel_loop(channel).await;
+                runner.channel_loop(channel, status).await;
             });
         }
     }
 
     pub fn pause(&self) {
-        let mut status = self.status.lock().unwrap();
-        if *status != RunnerStatus::Running {
+        if *self.status.borrow() != RunnerStatus::Running {
             return;
         }
-        *status = RunnerStatus::Paused;
+        self.status.send_replace(RunnerStatus::Paused);
         log_warn!("paused bump timers while Discord Gateway is disconnected");
-        for slot in self.slots.lock().unwrap().values() {
-            slot.notify.notify_one();
-        }
     }
 
     pub fn resume(&self) {
-        let mut status = self.status.lock().unwrap();
-        if *status != RunnerStatus::Paused {
+        if *self.status.borrow() != RunnerStatus::Paused {
             return;
         }
-        *status = RunnerStatus::Running;
+        self.status.send_replace(RunnerStatus::Running);
         log_info!("resuming per-channel bump timers after Gateway reconnect");
-        for slot in self.slots.lock().unwrap().values() {
-            slot.notify.notify_one();
-        }
     }
 
     pub fn stop(&self) {
-        let mut status = self.status.lock().unwrap();
-        if *status == RunnerStatus::Stopped {
+        if *self.status.borrow() == RunnerStatus::Stopped {
             return;
         }
-        *status = RunnerStatus::Stopped;
-        for slot in self.slots.lock().unwrap().values() {
-            slot.notify.notify_one();
-        }
+        self.status.send_replace(RunnerStatus::Stopped);
     }
 
-    async fn channel_loop(self: Arc<Self>, channel_id: String) {
-        let notify = self
-            .slots
-            .lock()
-            .unwrap()
-            .get(&channel_id)
-            .expect("channel slot exists")
-            .notify
-            .clone();
-
+    async fn channel_loop(
+        self: Arc<Self>,
+        channel_id: String,
+        mut status: watch::Receiver<RunnerStatus>,
+    ) {
+        let mut failures = 0u32;
+        let now = now_epoch_ms();
         let mut next_delay = match self.store.get_next_bump_ms(&channel_id) {
-            Some(saved_ms) if saved_ms > now_epoch_ms() => {
-                let delay = Duration::from_millis(saved_ms - now_epoch_ms());
+            Some(saved_ms) if saved_ms > now => {
+                let delay = Duration::from_millis(saved_ms - now);
                 log_info!(
                     "restored active cooldown channel={channel_id} in={}",
                     format_duration(delay)
@@ -156,10 +117,14 @@ impl BumpRunner {
             let target_ms = now_epoch_ms().saturating_add(next_delay.as_millis() as u64);
 
             loop {
-                let status = *self.status.lock().unwrap();
-                match status {
+                let current = *status.borrow_and_update();
+                match current {
                     RunnerStatus::Stopped => return,
-                    RunnerStatus::Paused => notify.notified().await,
+                    RunnerStatus::Paused => {
+                        if status.changed().await.is_err() {
+                            return;
+                        }
+                    }
                     RunnerStatus::Running => {
                         let now = now_epoch_ms();
                         if now >= target_ms {
@@ -168,17 +133,21 @@ impl BumpRunner {
                         let wait = Duration::from_millis(target_ms - now);
                         tokio::select! {
                             _ = tokio::time::sleep(wait) => break,
-                            _ = notify.notified() => {}
+                            changed = status.changed() => {
+                                if changed.is_err() {
+                                    return;
+                                }
+                            }
                         }
                     }
                 }
             }
 
-            if *self.status.lock().unwrap() != RunnerStatus::Running {
+            if *status.borrow() != RunnerStatus::Running {
                 continue;
             }
 
-            match self.bump_once(&channel_id).await {
+            match self.bump_once(&channel_id, &mut failures).await {
                 BumpOutcome::Paused => next_delay = RESUME_MIN_DELAY,
                 BumpOutcome::Next(delay) => {
                     next_delay = delay;
@@ -193,7 +162,7 @@ impl BumpRunner {
         }
     }
 
-    async fn bump_once(&self, channel_id: &str) -> BumpOutcome {
+    async fn bump_once(&self, channel_id: &str, failures: &mut u32) -> BumpOutcome {
         if !self.client.is_connected() {
             return BumpOutcome::Paused;
         }
@@ -204,9 +173,7 @@ impl BumpRunner {
             .await
         {
             Ok((channel_name, message)) => {
-                if let Some(slot) = self.slots.lock().unwrap().get_mut(channel_id) {
-                    slot.failures = 0;
-                }
+                *failures = 0;
 
                 let reply = extract_disboard_reply(message.as_ref());
                 if let Some(wait_minutes) = parse_cooldown_minutes(&reply) {
@@ -254,16 +221,7 @@ impl BumpRunner {
             }
             Err(BumpError::Disconnected) => BumpOutcome::Paused,
             Err(err) => {
-                let failures = {
-                    let mut slots = self.slots.lock().unwrap();
-                    match slots.get_mut(channel_id) {
-                        Some(slot) => {
-                            slot.failures = slot.failures.saturating_add(1);
-                            slot.failures
-                        }
-                        None => 1,
-                    }
-                };
+                *failures = failures.saturating_add(1);
 
                 let delay = match err {
                     BumpError::RateLimited(delay) => delay,
@@ -317,18 +275,34 @@ pub fn extract_disboard_reply(message: Option<&DiscordMessage>) -> String {
 }
 
 pub fn parse_cooldown_minutes(reply: &str) -> Option<u64> {
-    let captures = COOLDOWN_RE.captures(reply)?;
-    let minutes: u64 = captures.get(1)?.as_str().parse().ok()?;
+    let lower = reply.to_ascii_lowercase();
+    let start = lower.find(COOLDOWN_MARKER)? + COOLDOWN_MARKER.len();
+    let rest = reply.get(start..)?.trim_start();
+    let digits = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if digits == 0 {
+        return None;
+    }
+    let minutes: u64 = rest.get(..digits)?.parse().ok()?;
+    if !rest
+        .get(digits..)?
+        .trim_start()
+        .to_ascii_lowercase()
+        .starts_with("minute")
+    {
+        return None;
+    }
     (minutes > 0).then_some(minutes)
 }
 
 fn strip_promo(text: &str) -> String {
-    PROMO_RE
-        .split(text)
-        .next()
-        .unwrap_or(text)
-        .trim()
-        .to_string()
+    let lower = text.to_ascii_lowercase();
+    if let Some(pos) = lower.find(PROMO_MARKER)
+        && let Some(newline) = text[..pos].rfind('\n')
+        && text[newline + 1..pos].trim().is_empty()
+    {
+        return text[..newline].trim().to_string();
+    }
+    text.trim().to_string()
 }
 
 #[cfg(test)]

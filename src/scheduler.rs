@@ -1,6 +1,5 @@
 use std::time::Duration;
 
-/// Exact Beta(2, 2) sample via median of 3 Uniform(0, 1) draws.
 pub fn sample_beta_2_2<F: FnMut() -> f64>(rng: &mut F) -> f64 {
     let mut s = [rng(), rng(), rng()];
     s.sort_by(|a, b| a.total_cmp(b));

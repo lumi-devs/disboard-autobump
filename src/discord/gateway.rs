@@ -3,34 +3,30 @@ use futures_util::{SinkExt, StreamExt};
 use rand::RngExt;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
-/// Initial gateway. Discord real-time hosts are discovered from `READY`.
 const DEFAULT_GATEWAY: &str = "wss://gateway.discord.gg";
 const GATEWAY_QUERY: &str = "v=10&encoding=json";
 const MAX_BACKOFF_SECS: u64 = 60;
-/// How many times we retry a resume host before falling back to the default one.
+const STABLE_SESSION: Duration = Duration::from_secs(60);
 const RESUME_HOST_ATTEMPTS: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SessionExit {
     Shutdown,
     Fatal,
-    /// Reconnect, resuming the existing session when possible.
     Reconnect,
-    /// Drop the session and identify from scratch.
     Reidentify,
 }
 
 struct SessionOutcome {
     exit: SessionExit,
-    /// A READY or RESUMED event was received during this connection.
-    established: bool,
+    stable: bool,
 }
 
 struct GatewayTarget {
@@ -48,7 +44,6 @@ impl Backoff {
         self.attempt = 0;
     }
 
-    /// Exponential backoff with jitter: 1s, 2s, 4s ... capped at 60s.
     fn next_delay(&mut self) -> Duration {
         self.attempt = self.attempt.saturating_add(1);
         let exp = self.attempt.saturating_sub(1).min(6);
@@ -95,7 +90,7 @@ pub(super) async fn run(
         resume_host_failures = 0;
         let outcome = run_session(client, ws, target.resuming, &event_tx, &mut shutdown).await;
 
-        if outcome.established {
+        if outcome.stable {
             backoff.reset();
         }
 
@@ -110,8 +105,6 @@ pub(super) async fn run(
             }
             SessionExit::Reidentify => {
                 clear_session(&client.state);
-                backoff.reset();
-                // Discord recommends waiting 1-5 seconds before identifying again.
                 let seconds = rand::rng().random_range(1..=5);
                 crate::log_info!("starting a fresh Discord Gateway session in {seconds}s");
                 if sleep_or_shutdown(Duration::from_secs(seconds), &mut shutdown).await {
@@ -136,12 +129,6 @@ fn next_gateway_target(state: &Mutex<SharedState>) -> GatewayTarget {
     }
 }
 
-/// Build a valid gateway URL.
-///
-/// `READY.resume_gateway_url` is host-only (for example
-/// `wss://gateway-us-east1-b.discord.gg`). Appending `?v=10` directly produces
-/// `wss://host?v=10`, whose HTTP request line is `GET ?v=10 ...`, and Discord
-/// answers that with `400 Bad Request`. The path root is required.
 fn gateway_url(base: &str) -> String {
     let base = base.trim_end_matches('/');
     match base.split_once('?') {
@@ -184,6 +171,7 @@ async fn run_session<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+    let started = Instant::now();
     let (mut write, mut read) = ws_stream.split();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<WsMessage>();
     let writer = tokio::spawn(async move {
@@ -242,7 +230,10 @@ where
         let _ = event_tx.send(GatewayEvent::Disconnected);
     }
 
-    SessionOutcome { exit, established }
+    SessionOutcome {
+        exit,
+        stable: established && started.elapsed() >= STABLE_SESSION,
+    }
 }
 
 fn handle_frame(
@@ -289,7 +280,11 @@ fn handle_frame(
                     let _ = event_tx.send(GatewayEvent::FatalError { code, reason });
                     Some(SessionExit::Fatal)
                 }
-                4007 | 4009 | 1000 | 1001 => {
+                1000 | 1001 => {
+                    crate::log_info!("Discord Gateway closed normally ({code}); resuming session");
+                    Some(SessionExit::Reconnect)
+                }
+                4007 | 4009 => {
                     crate::log_warn!("Discord Gateway session ended ({code}): {reason}");
                     Some(SessionExit::Reidentify)
                 }
@@ -478,19 +473,20 @@ fn resolve_waiters(state: &Mutex<SharedState>, msg: DiscordMessage) {
     let created_ms = message_timestamp_ms(&msg.id).unwrap_or_default();
 
     let mut st = state.lock().unwrap();
-    let mut pending = Vec::with_capacity(st.waiters.len());
-    for waiter in st.waiters.drain(..) {
+    st.waiters.retain_mut(|waiter| {
         let nonce_matches = !nonce.is_empty() && nonce == waiter.nonce;
         let reply_matches = msg.channel_id == waiter.channel_id
             && msg.author.id == waiter.author_id
             && created_ms.saturating_add(2_000) >= waiter.created_ms;
         if nonce_matches || reply_matches {
-            let _ = waiter.tx.send(msg.clone());
+            if let Some(tx) = waiter.tx.take() {
+                let _ = tx.send(msg.clone());
+            }
+            false
         } else {
-            pending.push(waiter);
+            true
         }
-    }
-    st.waiters = pending;
+    });
 }
 
 fn message_timestamp_ms(id: &str) -> Option<u64> {
@@ -532,7 +528,6 @@ mod tests {
 
     #[test]
     fn decodes_snowflake_timestamps() {
-        // Message ID from Discord's own documentation examples.
         assert!(message_timestamp_ms("175928847299117063").is_some());
         assert_eq!(message_timestamp_ms("not-a-snowflake"), None);
     }

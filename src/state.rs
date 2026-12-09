@@ -9,10 +9,6 @@ struct Inner {
     data: HashMap<String, u64>,
 }
 
-/// Small JSON-backed store of the next bump time per channel.
-///
-/// Writes are serialized under the same lock as the in-memory map, so two
-/// channel loops cannot lose each other's updates by racing on a temp file.
 pub struct StateStore {
     inner: Mutex<Inner>,
 }
